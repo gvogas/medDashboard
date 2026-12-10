@@ -148,5 +148,5 @@ Run `npm run db:local` and `npm run db:check` to apply and inspect the local dat
 The check can also inspect production explicitly with `-- --remote`; it performs no
 repairs or deletions. Migration tests verify preservation of legacy rows, JSON
 fields, tombstones, revisions, and change cursors, as well as atomic rollback.
-See [the current data model](DATA-MODEL.md) for the schema diagram, table purposes,
+See [the current data model](../DATA-MODEL.md) for the schema diagram, table purposes,
 index coverage, inspection views, and maintenance commands.

@@ -23,8 +23,8 @@ that single file into a real site with real storage.
 | Recurrence | **Stored once, expanded in the client** | Weekly office hours and class meetings are one row each, not 40 rows a term. |
 
 The full schema, API, sync protocol and migration are in
-[`docs/DATA-MODEL.md`](docs/DATA-MODEL.md). The schema itself is
-[`migrations/0001_schema.sql`](migrations/0001_schema.sql).
+[`docs/DATA-MODEL.md`](../DATA-MODEL.md). The schema itself is
+[`migrations/0001_schema.sql`](../../migrations/0001_schema.sql).
 
 ### Why not Cloudflare Access or Google
 

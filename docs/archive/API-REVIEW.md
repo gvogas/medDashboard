@@ -104,7 +104,7 @@ The reliability update replaces timestamp-based browser sync with revision check
 and a bounded sequence feed. It adds atomic local saves, individual pending records,
 coordination across tabs, full reconciliation after history expiration, persistent
 conflict recovery, and verified local cleanup. See [RELIABILITY-UPGRADE.md](RELIABILITY-UPGRADE.md)
-and [DATA-MODEL.md](DATA-MODEL.md) for the current contract.
+and [DATA-MODEL.md](../DATA-MODEL.md) for the current contract.
 
 Remaining operational checks: real Spotify playback and visual browser verification
 require a connected browser and Spotify account; production edge behavior should
