@@ -8,7 +8,7 @@
 import { json, readJson, HttpError } from './http.js';
 import { requireUser } from './auth.js';
 import { requireAdmin } from './admin.js';
-import { claimWindow, giveBackTo, mayGiveBack } from './limits.js';
+import { claimWindow, giveBackTo, GIVEN_BACK, mayGiveBack } from './limits.js';
 import { askJson, modelAnswer } from './ai.js';
 import { DAY_MS } from './time.js';
 import { cardsPrompt, cutText, HERE_LIMIT, LEVELS, TOPIC_MAX } from '../src/core/study-prompts.ts';
@@ -134,8 +134,6 @@ function cardRequest(body) {
   return { sources, count, level, provider: body.provider };
 }
 
-/* failures where the model never gave a usable answer: the use comes back */
-const GIVEN_BACK = new Set(['outline_quota', 'outline_unavailable', 'ai_timeout', 'outline_unreadable']);
 /* at most GIVE_BACKS_PER_DAY a day: past that a failed run costs its use, so failures cannot run the day's ceiling down for everyone */
 const giveBack = async (db, userId, resetAt, now) => { if (await mayGiveBack(db, 'studyai', userId, now)) await giveBackTo(db, limitKey(userId), resetAt); };
 

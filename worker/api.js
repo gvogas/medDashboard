@@ -3,7 +3,7 @@ import { requireUser, requireSession, issueSession, sessionCookie, clearCookie, 
 import { verifyPassword, normalizeUsername } from './password.js';
 import { claimAttempt, recordSuccess, WARN_LEFT } from './throttle.js';
 import { captchaSiteKey, passesCaptcha } from './captcha.js';
-import { giveBackOutline, limitLogin, limitOutline, readsLeft } from './limits.js';
+import { GIVEN_BACK, giveBackOutline, limitLogin, limitOutline, readsLeft } from './limits.js';
 import { readOutline, cleanCode, MAX_BYTES } from './outline.js';
 import { readSchool } from './school.js';
 import { readSchedule } from './schedule.js';
@@ -209,10 +209,6 @@ export const knownParams = (params) => ({
   terms: listParam(params.get('terms'), '|', 6, 40).map(cleanTerm).filter(Boolean),
   codes: listParam(params.get('codes'), ',', 30, 24).map(cleanCode).filter(Boolean),
 });
-
-/* Failures where the model never answered (or the read ran out of time): the read is given
-   back, so trying again does not spend the day's reads on Cloudflare's trouble. */
-const GIVEN_BACK = new Set(['outline_quota', 'outline_unavailable', 'ai_timeout']);
 
 const aiRead = (read, what) => async ({ request, env, url }) => {
   /* one deadline for the read once the upload is in: the conversion, the model and its retry (t0 times the log line) */

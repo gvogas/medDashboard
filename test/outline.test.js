@@ -237,6 +237,18 @@ describe('POST /api/outline', () => {
     expect((await over.json()).error).toBe('outline_limit');
   });
 
+  it('gives the read back when the model answers with nothing it could use', async () => {
+    const call = await signIn('outline-unreadable');
+    const url = BASE + '/api/outline?name=a.txt';
+    const req = new Request(url, { method: 'POST', headers: { cookie: call.cookie, 'content-type': 'text/plain' }, body: OUTLINE });
+    const res = await handleApi(req, { ...env, AI: fakeAi('I could not find a course in this.') }, new URL(url));
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: 'outline_unreadable' });
+    expect(await (await call('/api/ai/reads')).json()).toEqual({ left: OUTLINE_DAILY_LIMIT, limit: OUTLINE_DAILY_LIMIT });
+    const row = await env.DB.prepare("SELECT message FROM error_log WHERE user_id = 'u-outline-unreadable'").first();
+    expect(row.message).toMatch(/^outline_unreadable · outline · .* · read given back/);
+  });
+
   it('puts every failed read in the error log with its code, the expected ones too', async () => {
     const call = await signIn('outline-log');
     await call('/api/outline?name=a.txt', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'too short' });

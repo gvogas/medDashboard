@@ -43,6 +43,10 @@ export async function claimLimit(db, key, limit, now = Date.now(), windowMs = WI
   return (await claimWindow(db, key, limit, now, windowMs)).wait;
 }
 
+/* Failures where the model never gave a usable answer (or ran out of time): the use is given back, so
+   trying again does not spend the day's uses on Cloudflare's trouble. One set for every AI kind. */
+export const GIVEN_BACK = new Set(['outline_quota', 'outline_unavailable', 'ai_timeout', 'outline_unreadable']);
+
 /** Failed AI runs a person gets back a day, per kind; past that a failure costs its use (audit S2). */
 export const GIVE_BACKS_PER_DAY = 3;
 
