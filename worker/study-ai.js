@@ -13,7 +13,7 @@ import { askJson, modelAnswer } from './ai.js';
 import { DAY_MS } from './time.js';
 import { cardsPrompt, cutText, HERE_LIMIT, LEVELS, TOPIC_MAX } from '../src/core/study-prompts.ts';
 import { checkCards, CARDS_MAX, parseAnswer } from '../src/core/study-answers.ts';
-import { dayOf } from './ledger.js';
+import { aiExtrasBought, dayOf } from './ledger.js';
 
 export const DEFAULT_CAPS = { perUser: 3, extraMax: 2, ceiling: 4000 };
 export const CAP_LIMITS = { perUser: [0, 20], extraMax: [0, 5], ceiling: [0, 9000] };
@@ -88,9 +88,8 @@ async function extrasToday(db, userId, now) {
   const tz = s?.tz || 'UTC', day = dayOf(now, tz);
   const live = await db.prepare('SELECT reset_at FROM request_limits WHERE key = ? AND reset_at > ?').bind(limitKey(userId), now).first();
   const began = live ? live.reset_at - DAY_MS : null;
-  const row = await db.prepare(`SELECT COALESCE(SUM(day = ?2), 0) AS n, COALESCE(SUM(day = ?2 OR (?3 IS NOT NULL AND (at >= ?3 OR day = ?4))), 0) AS counted
-    FROM buddy_ledger WHERE user_id = ?1 AND source GLOB 'buy:ai:*'`).bind(userId, day, began, began === null ? null : dayOf(began, tz)).first();
-  return { day, n: row?.n ?? 0, counted: row?.counted ?? 0, gameplay: !!s };
+  const { n, counted } = await aiExtrasBought(db, userId, { day, began, beganDay: began === null ? null : dayOf(began, tz) });
+  return { day, n, counted, gameplay: !!s };
 }
 
 /** The uses left in the person's 24-hour window, with what the extras add. */

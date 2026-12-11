@@ -291,3 +291,53 @@ export function claimedTiers(rows) {
   }
   return out;
 }
+
+// ── the writes and reads of the ledger's rows, so no other file holds SQL on `buddy_ledger` ─────
+
+/** The coins in the ledger: `SELECT` of `{coins}`. */
+export const balanceStmt = (db, userId) => db.prepare('SELECT COALESCE(SUM(amount), 0) AS coins FROM buddy_ledger WHERE user_id = ?').bind(userId);
+
+/**
+ * The extra condition for buying today's `level`-th AI use: it is the next one bought today. For `spendStmt`'s `also`.
+ * (Its binds start at ?6, after the five `spendStmt` binds.)
+ */
+export const nextAiBuy = (day, level) => ({
+  sql: 'AND (SELECT count(*) FROM buddy_ledger WHERE user_id = ?1 AND source GLOB ?6) = ?7 - 1',
+  binds: [`buy:ai:${day}:*`, level],
+});
+
+/** How many extra AI uses were bought on `day`. */
+export const aiBoughtOn = async (db, userId, day) =>
+  (await db.prepare('SELECT count(*) AS n FROM buddy_ledger WHERE user_id = ? AND source GLOB ?').bind(userId, `buy:ai:${day}:*`).first())?.n ?? 0;
+
+/**
+ * The extra AI uses bought: `n` on `day`, and `counted` on `day` or, while a window is live, since it `began`
+ * (or on its `beganDay`). `began` and `beganDay` are null with no window.
+ */
+export async function aiExtrasBought(db, userId, { day, began, beganDay }) {
+  const row = await db.prepare(`SELECT COALESCE(SUM(day = ?2), 0) AS n, COALESCE(SUM(day = ?2 OR (?3 IS NOT NULL AND (at >= ?3 OR day = ?4))), 0) AS counted
+    FROM buddy_ledger WHERE user_id = ?1 AND source GLOB 'buy:ai:*'`).bind(userId, day, began, beganDay).first();
+  return { n: row?.n ?? 0, counted: row?.counted ?? 0 };
+}
+
+/**
+ * The guarded spend: one INSERT that writes a `cost` spend under `source` only while the balance covers it and
+ * `also` ({sql, binds}, an `AND ...` using ?1 = user and binds from ?6) holds. A source already written is left alone,
+ * so a second tap writes nothing.
+ */
+export const spendStmt = (db, userId, { source, cost, day, now, also }) => db.prepare(`INSERT INTO buddy_ledger (user_id, source, kind, amount, day, at)
+    SELECT ?1, ?2, 'spend', -?3, ?4, ?5
+    WHERE (SELECT COALESCE(SUM(amount), 0) FROM buddy_ledger WHERE user_id = ?1) >= ?3
+      ${also?.sql ?? ''}
+    ON CONFLICT (user_id, source) DO NOTHING`).bind(userId, source, cost, day, now, ...(also?.binds ?? []));
+
+/** The admin's coin grant: an earn row under a fresh `SOURCE.admin` key. */
+export const grantStmt = (db, userId, coins, day, now) => db.prepare("INSERT INTO buddy_ledger (user_id, source, kind, amount, day, at) VALUES (?, ?, 'earn', ?, ?, ?)")
+  .bind(userId, SOURCE.admin(now, crypto.randomUUID().slice(0, 8)), coins, day, now);
+
+/** A tier's reward, claimed once: a second claim writes nothing. */
+export const claimStmt = (db, userId, tier, reward, day, now) => db.prepare("INSERT INTO buddy_ledger (user_id, source, kind, amount, day, at) VALUES (?, ?, 'earn', ?, ?, ?) ON CONFLICT (user_id, source) DO NOTHING")
+  .bind(userId, SOURCE.claim(tier), reward, day, now);
+
+/** The SQL test that a ledger row for `source` exists, for a statement that follows a spend (`?1` is the user). */
+export const spentExists = (n) => `EXISTS (SELECT 1 FROM buddy_ledger WHERE user_id = ?1 AND source = ?${n})`;

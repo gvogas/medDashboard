@@ -1,5 +1,7 @@
+import { env } from 'cloudflare:test';
 import { describe, it, expect } from 'vitest';
-import { SOURCE, parseSource, mayRaise, RAISE_SQL, dayOf, owed, paidItemIds, claimedTiers } from '../worker/ledger.js';
+import { SOURCE, parseSource, mayRaise, RAISE_SQL, dayOf, owed, paidItemIds, claimedTiers, spendStmt, grantStmt, claimStmt, balanceStmt, aiExtrasBought } from '../worker/ledger.js';
+import { createUser } from './helpers.js';
 
 describe('ledger source keys', () => {
   it('round-trips every builder', () => {
@@ -287,5 +289,55 @@ describe('owed', () => {
     const rows = [row('item:u:a', 5), row('item:u:b', 0), row(`item:c:${SP}:c:d`, 15), row('claim:t2', 50), row('session:x', 3)];
     expect([...paidItemIds(rows)]).toEqual(['a', 'c:d']);
     expect([...claimedTiers(rows)]).toEqual(['t2']);
+  });
+});
+
+describe('ledger writes (D1)', () => {
+  const day = '2026-12-11';
+  const coins = async (id) => (await balanceStmt(env.DB, id).first()).coins;
+  const count = async (id) => (await env.DB.prepare('SELECT count(*) AS n FROM buddy_ledger WHERE user_id = ?').bind(id).first()).n;
+
+  it('spendStmt writes nothing when the balance is short', async () => {
+    const id = await createUser('ledger-short');
+    await grantStmt(env.DB, id, 5, day, 1).run();
+    const r = await spendStmt(env.DB, id, { source: SOURCE.buy('foundry', 1), cost: 10, day, now: 2 }).run();
+    expect(r.meta.changes).toBe(0);
+    expect(await coins(id)).toBe(5);
+  });
+
+  it('two spends of the same source write one row', async () => {
+    const id = await createUser('ledger-twice');
+    await grantStmt(env.DB, id, 100, day, 1).run();
+    const spend = () => spendStmt(env.DB, id, { source: SOURCE.buy('foundry', 1), cost: 10, day, now: 2 }).run();
+    expect((await spend()).meta.changes).toBe(1);
+    expect((await spend()).meta.changes).toBe(0);
+    expect(await coins(id)).toBe(90);
+  });
+
+  it('spendStmt holds back when its extra condition fails', async () => {
+    const id = await createUser('ledger-also');
+    await grantStmt(env.DB, id, 100, day, 1).run();
+    const also = { sql: 'AND ?6 = 1', binds: [0] };
+    expect((await spendStmt(env.DB, id, { source: 'buy:x:1', cost: 10, day, now: 2, also }).run()).meta.changes).toBe(0);
+  });
+
+  it('grant then balance sums, and a claim pays once', async () => {
+    const id = await createUser('ledger-grant');
+    await grantStmt(env.DB, id, 7, day, 1).run();
+    await grantStmt(env.DB, id, 5, day, 1).run();
+    expect(await coins(id)).toBe(12);
+    await claimStmt(env.DB, id, 't2', 30, day, 3).run();
+    await claimStmt(env.DB, id, 't2', 30, day, 4).run();
+    expect(await coins(id)).toBe(42);
+    expect(await count(id)).toBe(3);
+  });
+
+  it('aiExtrasBought counts the day and the live window', async () => {
+    const id = await createUser('ledger-ai');
+    await grantStmt(env.DB, id, 500, day, 1).run();
+    await spendStmt(env.DB, id, { source: SOURCE.buyAi('2026-12-10', 1), cost: 60, day: '2026-12-10', now: 100 }).run();
+    await spendStmt(env.DB, id, { source: SOURCE.buyAi(day, 1), cost: 60, day, now: 200 }).run();
+    expect(await aiExtrasBought(env.DB, id, { day, began: null, beganDay: null })).toEqual({ n: 1, counted: 1 });
+    expect(await aiExtrasBought(env.DB, id, { day, began: 50, beganDay: '2026-12-10' })).toEqual({ n: 1, counted: 2 });
   });
 });
