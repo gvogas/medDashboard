@@ -3,7 +3,7 @@
 // and saves it on the profile. PDFs arrive as text, read in the browser like outlines.
 //
 // Cost: one gpt-oss-120b call, bounded like an outline's, and counted against the same
-// daily allowance of reads per person (limitOutline).
+// daily allowance of reads per person (the AI allowance, allowance.js).
 
 import { HttpError } from './http.js';
 import { DAYS, dayIndex, askModel } from './outline.js';

@@ -4,7 +4,8 @@ import { SELF, env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { BASE, createUser, login, signIn } from './helpers.js';
 import { makeSpace, post, sharedItem, signInAdmin } from './spaces.js';
-import { generateCards, studyAiAdmin, studyAiStatus, neuronsOf } from '../worker/study-ai.js';
+import { generateCards, studyAiStatus, MODEL } from '../worker/study-ai.js';
+import { neuronsOf, studyAiAdmin } from '../worker/allowance.js';
 import { claimLimit } from '../worker/limits.js';
 import { buildCalendar } from '../worker/calendar.js';
 import { createRoom, purgeRooms, roomClock, sendMessage } from '../worker/rooms.js';
@@ -52,7 +53,7 @@ describe('Generate here counts what the model cost, whatever came back', () => {
     expect((await studyAiStatus(e, 'u-af-ai-empty')).left).toBe(3);                 /* the person's uses are untouched, as before */
     const today = (await studyAiAdmin(env.DB)).today;
     /* each failed call is two model runs: askJson asks once more when the first answer has nothing usable */
-    expect(today.neurons).toBe(neuronsOf(usage) * e.AI.calls);
+    expect(today.neurons).toBe(neuronsOf(MODEL, usage) * e.AI.calls);
     expect(today.generations).toBe(0);                                               /* a generation is one that made cards */
     await clearMeta();
   });

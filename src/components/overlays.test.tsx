@@ -237,6 +237,10 @@ describe("the reading card", () => {
         expect(screen.queryByRole("alertdialog")).toBeNull()
         expect(refresh).toHaveBeenCalled()
 
+        /* the day's neuron ceiling, shared with Generate here (worker/allowance.js) */
+        await act(() => read(async () => { throw new fake.ApiError(429, { error: "ai_busy" }) }))
+        expect(fake.ui.importNote).toEqual({ text: "AI reading is busy for today. Try again tomorrow, or add it by hand.", error: true })
+
         await act(() => read(async () => { throw new TypeError("Failed to fetch") }))
         expect(fake.ui.importNote).toEqual({ text: "You seem to be offline. Reading outlines needs a connection. Check it and try again.", error: true })
 

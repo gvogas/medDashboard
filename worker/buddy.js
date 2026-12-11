@@ -12,7 +12,7 @@ import { json, readJson, HttpError } from './http.js';
 import { requireUser } from './auth.js';
 import { validTz } from './push.js';
 import { DAY_MS, addDays } from './time.js';
-import { readCaps } from './study-ai.js';
+import { readCaps } from './allowance.js';
 import { LIVE_CARD } from './calendar.js';
 import { aiBoughtOn, balanceStmt, claimStmt, claimedTiers, dayOf, ledgerRowsStmt, nextAiBuy, owed, paidItemIds, payStmt, SOURCE, spendStmt, spentExists } from './ledger.js';
 

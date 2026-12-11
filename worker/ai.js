@@ -189,7 +189,7 @@ function cutOff(out, input) {
  */
 export async function askJson(ai, model, input, clean, what = 'ai', { timeoutMs = TIMEOUT_MS, minRetryMs = MIN_RETRY_MS, onUsage = null } = {}) {
   const start = Date.now();
-  /* each call's tokens, for a caller that counts them (study-ai.js's neuron estimate) */
+  /* each call's tokens, for a caller that counts them (the AI allowance's neuron tally, allowance.js) */
   const counted = (o) => { if (onUsage && o?.usage) onUsage(o.usage); return o; };
   const out = counted(await runModel(ai, model, input, what, timeoutMs));
   const answer = reply(out);

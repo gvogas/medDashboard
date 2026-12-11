@@ -5,6 +5,7 @@ import { signIn, BASE } from './helpers.js';
 import { handleApi } from '../worker/api.js';
 import { TIMEOUT_MS } from '../worker/ai.js';
 import { OUTLINE_DAILY_LIMIT } from '../worker/limits.js';
+import { neuronsOf, studyAiAdmin } from '../worker/allowance.js';
 
 const OUTLINE = 'PHARM101 Principles of Pharmacology. Dr. Ada Okafor. Lectures Monday and Wednesday 9-10am in LT2. Midterm exam 20 October 2026 (30%). Essay due 1 November (20%). Final exam (50%).';
 
@@ -247,6 +248,28 @@ describe('POST /api/outline', () => {
     expect(await (await call('/api/ai/reads')).json()).toEqual({ left: OUTLINE_DAILY_LIMIT, limit: OUTLINE_DAILY_LIMIT });
     const row = await env.DB.prepare("SELECT message FROM error_log WHERE user_id = 'u-outline-unreadable'").first();
     expect(row.message).toMatch(/^outline_unreadable · outline · .* · read given back/);
+  });
+
+  it('counts a read\'s neurons toward the day\'s ceiling, and is refused at it as ai_busy', async () => {
+    const meta = (key, value) => env.DB.prepare('INSERT INTO app_meta (key, value, updated_at) VALUES (?1, ?2, 1) ON CONFLICT (key) DO UPDATE SET value = ?2').bind(key, value).run();
+    await env.DB.prepare("DELETE FROM app_meta WHERE key GLOB 'studyai_*'").run();
+    try {
+      const call = await signIn('outline-neurons');
+      const url = BASE + '/api/outline?name=a.txt';
+      const send = (AI) => handleApi(new Request(url, { method: 'POST', headers: { cookie: call.cookie, 'content-type': 'text/plain' }, body: OUTLINE }), { ...env, AI }, new URL(url));
+      const ai = fakeAi(MODEL_REPLY);
+      const run = ai.run; ai.run = async (...a) => ({ ...await run(...a), usage: { prompt_tokens: 1311, completion_tokens: 1576 } });
+      expect((await send(ai)).status).toBe(200);
+      const spent = neuronsOf(MODEL, { prompt_tokens: 1311, completion_tokens: 1576 });
+      expect((await studyAiAdmin(env.DB)).today).toMatchObject({ neurons: spent, generations: 0, byKind: { reads: spent } });
+      await meta('studyai_caps', JSON.stringify({ perUser: 3, extraMax: 2, ceiling: spent }));
+      const busy = await send(fakeAi(MODEL_REPLY));
+      expect(busy.status).toBe(429);
+      expect(await busy.json()).toEqual({ error: 'ai_busy' });
+      expect(await (await call('/api/ai/reads')).json()).toEqual({ left: OUTLINE_DAILY_LIMIT - 1, limit: OUTLINE_DAILY_LIMIT });
+    } finally {
+      await env.DB.prepare("DELETE FROM app_meta WHERE key GLOB 'studyai_*'").run();
+    }
   });
 
   it('puts every failed read in the error log with its code, the expected ones too', async () => {

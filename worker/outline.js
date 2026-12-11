@@ -229,11 +229,12 @@ export async function outlineText(ai, bytes, type, name) {
 
 /**
  * A document's text put to the model with `messages(text)` and its answer cleaned by `clean`:
- * {...clean(answer), truncated}. `claim` runs just before the model does: only a document
+ * {...clean(answer), truncated}; each model call's tokens go to `usage` (the AI allowance's
+ * tally). `claim` runs just before the model does: only a document
  * that reaches the model uses one of the day's reads, not a file that could not be converted
  * or has no text, or whose conversion used up the read's `deadline` (ai.js timeLeft).
  */
-export async function askModel(ai, { bytes, type, name, claim, deadline }, messages, clean, { effort, maxTokens = MAX_TOKENS, maxChars = MAX_CHARS, what = 'outline' } = {}) {
+export async function askModel(ai, { bytes, type, name, claim, usage, deadline }, messages, clean, { effort, maxTokens = MAX_TOKENS, maxChars = MAX_CHARS, what = 'outline' } = {}) {
   let text = tidyText(await outlineText(ai, bytes, type, name));
   if (text.length < 40) throw new HttpError(422, { error: 'outline_empty' });
   const truncated = text.length > maxChars;
@@ -245,7 +246,7 @@ export async function askModel(ai, { bytes, type, name, claim, deadline }, messa
   const timeoutMs = timeLeft(deadline);
   if (claim) await claim();
   const input = { messages: messages(text), max_tokens: maxTokens, temperature: 0, ...(effort ? { reasoning: { effort } } : {}) };
-  return { ...await askJson(ai, MODEL, input, clean, what, { timeoutMs }), truncated };
+  return { ...await askJson(ai, MODEL, input, clean, what, { timeoutMs, onUsage: (u) => usage?.add(MODEL, u) }), truncated };
 }
 
 export async function readOutline(ai, { today, termStart, terms, codes, ...doc }) {
