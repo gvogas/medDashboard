@@ -1,13 +1,12 @@
 // Study Buddy (docs/superpowers/specs/2026-10-14-study-buddy-spec.md §4): the Gameplay switch,
 // coins, XP, tier, health and streak, the shop and the custom buddy. XP, health and streak are worked out on every read from
 // synced rows; coins are ledger rows that the same read writes for anything not yet paid, keyed
-// by source so nothing pays twice. The first half is the rules on plain rows, with no D1; the second
-// reads and writes D1 and serves /api/buddy.
+// by source so nothing pays twice (what is owed is decided in ledger.js). XP and health are rules on
+// plain rows, with no D1; the rest reads and writes D1 and serves /api/buddy.
 
 import {
-  BIG_FINISH_COINS, BIG_TYPES, COSMETICS, DAY_MINUTES, FINISH_COINS, FINISH_XP, FINISHED, FINISHER_COINS, FOCUS_RATE, GRADE_BONUS,
-  CARD_COIN_CAP, HEALTH, HEALTH_DAYS, LOG_WINDOW_MS, REVIEWS_PER_COIN, STREAK_REVIEWS, LOOK_BUDDIES, MINUTES_PER_COIN, NAME_MAX, PERSONAL_FINISH_LIMIT, REVIEW_FINISH_LIMIT, REVIEW_ID,
-  STREAK_COINS, STREAK_MAX, STREAK_MINUTES, TIERS, UPGRADES, checkCustom, moodOf, nextTier, tierOf, upgradeCost,
+  COSMETICS, FINISH_XP, FINISHED, GRADE_BONUS, HEALTH, HEALTH_DAYS, LOOK_BUDDIES, NAME_MAX, TIERS, UPGRADES,
+  checkCustom, moodOf, nextTier, tierOf, upgradeCost,
 } from '../src/core/buddy-rules.ts';
 import { json, readJson, HttpError } from './http.js';
 import { requireUser } from './auth.js';
@@ -15,108 +14,7 @@ import { validTz } from './push.js';
 import { DAY_MS, addDays } from './time.js';
 import { readCaps } from './study-ai.js';
 import { LIVE_CARD } from './calendar.js';
-import { dayOf } from './ledger.js';
-
-/** Whether `ms` is a time a Date can hold: a bad stored row is skipped, not thrown on. */
-const validTime = (ms) => Number.isFinite(ms) && Math.abs(ms) <= 8.64e15;
-
-/**
- * Each timed session's minutes that count, filling every local day up to DAY_MINUTES in start
- * order: [{id, day, counted}]. Typed-in logs, deleted sessions, sessions from before `since`,
- * and sessions saved more than LOG_WINDOW_MS after they began count for nothing.
- */
-export function countSessions(rows, tz, since) {
-  const live = rows
-    .filter((s) => !s.manual && !s.deleted_at && validTime(s.started_at) && s.started_at >= since && s.created_at - s.started_at <= LOG_WINDOW_MS)
-    .sort((a, b) => a.started_at - b.started_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const used = new Map();
-  const out = [];
-  for (const s of live) {
-    const day = dayOf(s.started_at, tz);
-    const left = DAY_MINUTES - (used.get(day) || 0);
-    const counted = Math.max(0, Math.min(left, s.study_minutes));
-    used.set(day, (used.get(day) || 0) + counted);
-    if (counted > 0) out.push({ id: s.id, day, counted });
-  }
-  return out;
-}
-
-/**
- * Coins for counted sessions: one per MINUTES_PER_COIN minutes, plus FOCUS_RATE for each Focus
- * Engine level `focusOf(id)` returns (the level when that session was first paid).
- */
-export function sessionAwards(counted, focusOf = () => 0) {
-  const pct = Math.round(FOCUS_RATE * 100);
-  return counted
-    .map(({ id, day, counted: m }) => ({ source: 'session:' + id, amount: Math.floor((Math.floor(m / MINUTES_PER_COIN) * (100 + pct * focusOf(id))) / 100), day }))
-    .filter((a) => a.amount > 0);
-}
-
-/**
- * The session awards still to write (new, or raised), held so each day's `session:` rows sum to no
- * more than the day's counted minutes are worth now (`all`). A paid row never shrinks, so without
- * this a second device's earlier session arriving after a later one was paid would pay the day twice
- * (audit L3). An award with no room left is not written.
- */
-export function holdToDay(all, ledger, paid) {
-  const allowed = {}, used = {};
-  for (const a of all) allowed[a.day] = (allowed[a.day] || 0) + a.amount;
-  for (const l of ledger) if (l.source.startsWith('session:')) used[l.day] = (used[l.day] || 0) + l.amount;
-  const out = [];
-  for (const a of all) {
-    const was = paid.get(a.source)?.amount ?? 0;
-    const more = Math.min(a.amount - was, (allowed[a.day] || 0) - (used[a.day] || 0));
-    if (more <= 0) continue;
-    used[a.day] = (used[a.day] || 0) + more;
-    out.push({ ...a, amount: was + more });
-  }
-  return out;
-}
-
-/**
- * Grade bonuses not yet paid for class items: rows {key: 'c:<space>:<id>', grade}; each step of
- * GRADE_BONUS the grade has reached pays once (`grade80:<key>`, `grade90:<key>`).
- */
-export function gradeAwards(rows, paid, day) {
-  const out = [];
-  for (const r of rows) for (const g of GRADE_BONUS) {
-    const source = `${g.key}:${r.key}`;
-    if (r.grade >= g.min && !paid.has(source)) out.push({ source, amount: g.coins, day });
-  }
-  return out;
-}
-
-/** An upgrade's level at time `t`, from its buy:<sku>:<level> spends: one level per spend written by then. */
-export const levelAt = (ledger, sku, t) => ledger.filter((l) => l.source.startsWith(`buy:${sku}:`) && l.at <= t).length;
-
-/**
- * Coins for finishes not yet paid. Rows: {key, scope: 'u'|'c', id, type, title, completed_at};
- * `key` is 'u:<id>' or 'c:<space>:<id>'. Each is dated by its completed_at clamped to [from, now],
- * so it can't be backdated past the Worker's last look. Personal finishes share
- * PERSONAL_FINISH_LIMIT a day and lecture reviews have REVIEW_FINISH_LIMIT apart from that, both
- * counted on from `used` ({day: {personal, review}}, what earlier reads already paid); class
- * finishes have no limit. Each paying finish gets FINISHER_COINS per Finisher level. Over a limit
- * the amount is 0, which still records the finish.
- */
-export function finishAwards(rows, { tz, from, now, used = {}, finisher = 0 }) {
-  const dated = rows
-    .map((r) => ({ ...r, t: Math.min(now, Math.max(from, r.completed_at ?? now)) }))
-    .sort((a, b) => a.t - b.t || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-  const count = Object.fromEntries(Object.entries(used).map(([d, c]) => [d, { personal: c.personal || 0, review: c.review || 0 }]));
-  return dated.map((r) => {
-    const day = dayOf(r.t, tz);
-    const c = (count[day] ||= { personal: 0, review: 0 });
-    let amount = (r.scope === 'c' && BIG_TYPES.includes(r.type) ? BIG_FINISH_COINS : FINISH_COINS) + FINISHER_COINS * finisher;
-    if (r.scope === 'u') {
-      /* by the id alone, as the tally of earlier reads does: a review's title can be edited (audit L13) */
-      const kind = REVIEW_ID.test(r.id) ? 'review' : 'personal';
-      const limit = kind === 'review' ? REVIEW_FINISH_LIMIT : PERSONAL_FINISH_LIMIT;
-      if (c[kind] >= limit) amount = 0;
-      else c[kind]++;
-    }
-    return { source: 'item:' + r.key, amount, day };
-  });
-}
+import { claimedTiers, dayOf, owed, paidItemIds, payStmt } from './ledger.js';
 
 /** XP: counted minutes, 10 per paid finish still finished, and the admin bonus. */
 export function xpOf({ counted, finishes, bonus = 0 }) {
@@ -141,35 +39,6 @@ export function healthOf({ window, minutesByDay, events }) {
   return h;
 }
 
-/**
- * Coins for card reviews: per day, one per REVIEWS_PER_COIN reviews, at most CARD_COIN_CAP plus
- * one per Card Foundry level (`foundryOf(day)`, the level when that day was first paid).
- */
-export function cardAwards(reviewsByDay, foundryOf = () => 0) {
-  return Object.entries(reviewsByDay)
-    .map(([day, n]) => ({ source: 'cards:' + day, amount: Math.min(CARD_COIN_CAP + foundryOf(day), Math.floor(n / REVIEWS_PER_COIN)), day }))
-    .filter((a) => a.amount > 0);
-}
-
-/**
- * The streak from `fromDay` to `today`: a day with STREAK_MINUTES or more (or STREAK_REVIEWS card reviews) extends it and pays
- * min(STREAK_MAX, STREAK_COINS × length); a past day under it resets the run. Today counts once
- * it qualifies and, while it doesn't yet, leaves the run standing. Returns {awards, streak}.
- */
-export function streakAwards(minutesByDay, fromDay, today, reviewsByDay = {}) {
-  const awards = [];
-  let run = 0;
-  for (let day = fromDay; day <= today; day = addDays(day, 1)) {
-    if ((minutesByDay[day] || 0) >= STREAK_MINUTES || (reviewsByDay[day] || 0) >= STREAK_REVIEWS) {
-      run++;
-      awards.push({ source: 'streak:' + day, amount: Math.min(STREAK_MAX, STREAK_COINS * run), day });
-    } else if (day !== today) {
-      run = 0;
-    }
-  }
-  return { awards, streak: run };
-}
-
 // ── D1: settings, reconcile, the Buddy read, claim and look ─────────────────────────────────
 
 const DEFAULT_LOOK = { buddy: 'auto', bg: 'none', frame: 'none', name: '' };
@@ -177,9 +46,6 @@ const DONE_SQL = `(${FINISHED.map((s) => `'${s}'`).join(', ')})`;
 const off = () => new HttpError(409, { error: 'gameplay_off' });
 const parseCustom = (v) => { try { return v ? checkCustom(JSON.parse(v)) : null; } catch { return null; } };
 const parseLook = (v) => { try { const l = JSON.parse(v); return l && typeof l === 'object' ? { ...DEFAULT_LOOK, ...l } : DEFAULT_LOOK; } catch { return DEFAULT_LOOK; } };
-
-/* the item id in a finish's ledger source: item:u:<id>, or item:c:<space>:<id> with a 12-character space id (an id may hold ':') */
-const itemIdOf = (source) => (source.startsWith('item:c:') ? source.slice(20) : source.slice(7));
 
 export const settingsStmt = (db, userId) => db.prepare('SELECT * FROM buddy_settings WHERE user_id = ?').bind(userId);
 
@@ -236,66 +102,11 @@ export async function reconcile(db, userId, now = Date.now()) {
   const tz = s.tz, today = dayOf(now, tz);
   const startDay = dayOf(Math.max(s.since, now - (HEALTH_DAYS - 1) * DAY_MS), tz);
   const [sessions, personal, marks, ledger, ownHealth, classHealth, grades, owned, reviews, dueRows] = (await reads(db, userId, s, startDay, today)).map((r) => r.results);
-  const paid = new Map(ledger.map((l) => [l.source, l]));
-
-  /* sessions: XP counts every timed minute since `since`; coins only from when gameplay was last turned on */
-  const counted = countSessions(sessions, tz, s.since);
-  const startedOf = new Map(sessions.map((x) => [x.id, x.started_at]));
-  /* Focus Engine at the level it had when each session was first paid, so buying it never re-pays old sessions */
-  const focusOf = (id) => levelAt(ledger, 'focus', paid.get('session:' + id)?.at ?? now);
-  const sessionAll = sessionAwards(counted.filter((c) => startedOf.get(c.id) >= s.on_at), focusOf);
-  const sessionPay = holdToDay(sessionAll, ledger, paid);
-
-  /* finishes not yet recorded; one finished while gameplay was off never pays */
-  const finished = [
-    ...personal.map((r) => ({ ...r, scope: 'u', key: 'u:' + r.id })),
-    ...marks.map((r) => ({ ...r, scope: 'c', key: `c:${r.space_id}:${r.id}` })),
-  ];
-  /* a finish is paid once per item, whatever scope it is in now: converting a course, absorbing, sharing or leaving
-     with a copy moves an item to a new key, and must not pay it again (audit L1, L2) */
-  const paidIds = new Set(), personalIds = new Set();
-  for (const l of ledger) {
-    if (!l.source.startsWith('item:')) continue;
-    paidIds.add(itemIdOf(l.source));
-    if (l.source.startsWith('item:u:')) personalIds.add(itemIdOf(l.source));
-  }
-  const fresh = finished.filter((r) => !paidIds.has(r.id) && !(r.completed_at != null && r.completed_at < s.on_at));
-  const used = {};
-  for (const l of ledger) {
-    if (!l.source.startsWith('item:u:') || l.amount <= 0) continue;
-    const kind = REVIEW_ID.test(l.source.slice(7)) ? 'review' : 'personal';
-    (used[l.day] ||= { personal: 0, review: 0 })[kind]++;
-  }
-  const finisher = owned.find((o) => o.sku === 'finisher')?.level ?? 0;
-  const finishPay = finishAwards(fresh, { tz, from: Math.max(s.reconciled_at, s.on_at), now, used, finisher });
-  /* a grade an item brought with it from your own list pays no class bonus: a personal item's grade pays nothing */
-  const gradePay = gradeAwards(grades.filter((g) => !personalIds.has(g.id)).map((g) => ({ key: `c:${g.space_id}:${g.id}`, grade: g.grade })), paid, today);
-
-  /* the streak runs from `since`; its coins only for days from when gameplay was last turned on */
-  const minutesByDay = {};
-  for (const c of counted) minutesByDay[c.day] = (minutesByDay[c.day] || 0) + c.counted;
-  const onDay = dayOf(s.on_at, tz);
-  /* card reviews: coins per day (only those made while gameplay was on), the streak, and +2 health per card a day */
-  const reviewsByDay = {}, paidReviews = {}, cardsByDay = {};
-  for (const r of reviews) {
-    reviewsByDay[r.day] = (reviewsByDay[r.day] || 0) + 1;
-    if (r.at >= s.on_at) paidReviews[r.day] = (paidReviews[r.day] || 0) + 1;
-    (cardsByDay[r.day] ||= new Set()).add(r.card_ref);
-  }
-  const foundryOf = (day) => levelAt(ledger, 'foundry', paid.get('cards:' + day)?.at ?? now);
-  const cardPay = cardAwards(paidReviews, foundryOf).filter((a) => !paid.has(a.source) || paid.get(a.source).amount < a.amount);
-  const { awards: streakAll, streak } = streakAwards(minutesByDay, dayOf(s.since, tz), today, reviewsByDay);
-  /* only days after the newest one paid: a save from another zone re-dates the same study, and would pay it again (audit L11) */
-  const lastStreak = ledger.reduce((d, l) => (l.source.startsWith('streak:') && l.source.slice(7) > d ? l.source.slice(7) : d), '');
-  const streakPay = streakAll.filter((a) => a.day >= onDay && a.day > lastStreak && !paid.has(a.source));
-
-  const pay = [...sessionPay, ...finishPay, ...gradePay, ...cardPay, ...streakPay];
+  const { pay, counted, minutesByDay, cardsByDay, streak, finished } = owed({ settings: s, now, sessions, personal, marks, grades, reviews, owned, ledger });
   /* one round trip: the payment (if any), the mark, and the ledger as it then stands, in order in one transaction */
+  const payment = payStmt(db, userId, pay, now);
   const writes = await db.batch([
-    ...(pay.length ? [db.prepare(`INSERT INTO buddy_ledger (user_id, source, kind, amount, day, at)
-          SELECT ?1, json_extract(value, '$.source'), 'earn', json_extract(value, '$.amount'), json_extract(value, '$.day'), ?2 FROM json_each(?3) WHERE true
-          ON CONFLICT (user_id, source) DO UPDATE SET amount = max(buddy_ledger.amount, excluded.amount) WHERE buddy_ledger.source GLOB 'session:*' OR buddy_ledger.source GLOB 'cards:*'`)
-      .bind(userId, now, JSON.stringify(pay))] : []),
+    ...(payment ? [payment] : []),
     db.prepare('UPDATE buddy_settings SET reconciled_at = ? WHERE user_id = ?').bind(now, userId),
     db.prepare('SELECT source, amount, day, at FROM buddy_ledger WHERE user_id = ? ORDER BY at DESC, source').bind(userId),
   ]);
@@ -303,14 +114,14 @@ export async function reconcile(db, userId, now = Date.now()) {
   /* the state, from the ledger as it now stands */
   const rows = writes[writes.length - 1].results;
   /* XP: each item still finished whose finish paid, once, by its id */
-  const earned = new Set(rows.filter((r) => r.source.startsWith('item:') && r.amount > 0).map((r) => itemIdOf(r.source)));
+  const earned = paidItemIds(rows);
   const finishes = new Set(finished.map((r) => r.id).filter((id) => earned.has(id))).size;
   const xp = xpOf({ counted, finishes, bonus: s.xp_bonus });
   const window = [];
   for (let d = startDay; d <= today; d = addDays(d, 1)) window.push(d);
   const cardHeal = Object.entries(cardsByDay).map(([day, set]) => ({ day, change: HEALTH.perCard * set.size }));
   const health = healthOf({ window, minutesByDay, events: [...healthEvents([...ownHealth, ...classHealth], today), ...cardHeal] });
-  const claimed = new Set(rows.filter((r) => r.source.startsWith('claim:')).map((r) => r.source.slice(6)));
+  const claimed = claimedTiers(rows);
   const tier = tierOf(xp), next = nextTier(xp);
   return {
     enabled: true,
