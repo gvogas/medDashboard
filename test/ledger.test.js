@@ -69,11 +69,21 @@ describe('owed', () => {
     ...more,
     settings: { tz: 'UTC', since: 0, on_at: 0, reconciled_at: T - H, ...more.settings },
   });
-  const withAt = (at) => (p) => ({ ...p, at });
+  /* the ledger after `pay` is written at `now`, as D1 writes it: a new source is a new row; a raise updates the row
+     in place, keeping its `at` and taking the larger amount */
+  const written = (ledger, pay, now) => {
+    const out = ledger.map((l) => ({ ...l }));
+    for (const p of pay) {
+      const was = out.find((l) => l.source === p.source);
+      if (was) was.amount = Math.max(was.amount, p.amount);
+      else out.push({ ...p, at: now });
+    }
+    return out;
+  };
   /* owed, checked to pay nothing more once its payments are in the ledger */
   const run = (x) => {
     const a = owed(x);
-    expect(owed({ ...x, ledger: [...x.ledger, ...a.pay.map(withAt(x.now))] }).pay).toEqual([]);
+    expect(owed({ ...x, ledger: written(x.ledger, a.pay, x.now) }).pay).toEqual([]);
     return a;
   };
   const amounts = (a) => Object.fromEntries(a.pay.map((p) => [p.source, p.amount]));
@@ -126,8 +136,9 @@ describe('owed', () => {
       /* a paid first: 40 coins; then b arrives, cut to its 40 counted minutes */
       const aFirst = run(input({ ...later, sessions: [a, b], ledger: [row('session:a', 40)] }));
       expect(only(aFirst, 'session:')).toEqual([{ source: 'session:b', amount: 8, day: DAY }]);
-      /* the day comes to 48 either way */
-      expect(20 + 28).toBe(40 + 8);
+      /* the day comes to 48 either way: what the ledger held, plus what this run pays */
+      const day = (held, a) => held + only(a, 'session:').reduce((n, p) => n + p.amount, 0);
+      expect([day(20, bFirst), day(40, aFirst)]).toEqual([48, 48]);
     });
     it('raises a session that grew, never lowers one', () => {
       expect(only(run(input({ sessions: [sess('a', T - H, 47)], ledger: [row('session:a', 6)] })), 'session:')).toEqual([{ source: 'session:a', amount: 9, day: DAY }]);
@@ -143,6 +154,12 @@ describe('owed', () => {
       const ledger = [row('buy:focus:1', -1, DAY, 10), row('buy:focus:2', -1, DAY, 20), row('buy:finisher:1', -1, DAY, 5), row('session:a', 7, DAY, 15)];
       const a = run(input({ sessions: [sess('a', T - H, 47), sess('b', T - 25 * H, 47)], ledger }));
       expect(only(a, 'session:').map((p) => [p.source, p.amount])).toEqual([['session:b', 12], ['session:a', 10]]);   /* level 1: 9 × 1.2; level 2: 9 × 1.4 */
+    });
+    it('a session first paid at the very time of a spend has that level; one paid before any spend has none', () => {
+      /* both have grown to 47 minutes (9 coins at level 0) since they were first paid, each on its own day */
+      const ledger = [row('buy:focus:1', -1, DAY, 10), row('session:at', 1, '2026-10-31', 10), row('session:before', 1, '2026-10-30', 5)];
+      const a = run(input({ sessions: [sess('at', T - 49 * H, 47), sess('before', T - 73 * H, 47)], ledger }));
+      expect(only(a, 'session:').map((p) => [p.source, p.amount])).toEqual([['session:before', 9], ['session:at', 10]]);   /* level 0: 9; level 1: 9 × 1.2 */
     });
   });
 
