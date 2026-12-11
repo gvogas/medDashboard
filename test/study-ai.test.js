@@ -47,6 +47,16 @@ describe('Generate here', () => {
     expect((await studyAiStatus(e, id)).extraLeft).toBe(1);
   });
 
+  it('a row with enabled=0 means no extra offered on study_ai_cap', async () => {
+    await clearMeta();
+    const id = await user(), e = { DB: env.DB, AI: ai() };
+    await env.DB.prepare("INSERT INTO buddy_settings (user_id, enabled, tz) VALUES (?, 0, 'UTC')").bind(id).run();
+    for (let i = 0; i < 3; i++) await generateCards(e, id, body());
+    await expect(generateCards(e, id, body())).rejects.toMatchObject({ status: 429, body: { error: 'study_ai_cap', extra: false } });
+    await env.DB.prepare('UPDATE buddy_settings SET enabled = 1 WHERE user_id = ?').bind(id).run();
+    await expect(generateCards(e, id, body())).rejects.toMatchObject({ status: 429, body: { error: 'study_ai_cap', extra: true } });
+  });
+
   it('gives the use back when the model fails, and when its answer has no cards', async () => {
     await clearMeta();
     const id = await user();

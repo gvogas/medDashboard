@@ -84,12 +84,12 @@ const recordUsage = (db, day, provider, neurons, now, made = 1) => db.prepare(`I
  * extras that paid for them dropped out at midnight, and one bought the next morning added nothing.
  */
 async function extrasToday(db, userId, now) {
-  const s = await db.prepare('SELECT tz FROM buddy_settings WHERE user_id = ?').bind(userId).first();
+  const s = await db.prepare('SELECT tz, enabled FROM buddy_settings WHERE user_id = ?').bind(userId).first();
   const tz = s?.tz || 'UTC', day = dayOf(now, tz);
   const live = await db.prepare('SELECT reset_at FROM request_limits WHERE key = ? AND reset_at > ?').bind(limitKey(userId), now).first();
   const began = live ? live.reset_at - DAY_MS : null;
   const { n, counted } = await aiExtrasBought(db, userId, { day, began, beganDay: began === null ? null : dayOf(began, tz) });
-  return { day, n, counted, gameplay: !!s };
+  return { day, n, counted, gameplay: s?.enabled === 1 };
 }
 
 /** The uses left in the person's 24-hour window, with what the extras add. */
