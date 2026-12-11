@@ -14,7 +14,7 @@ import { validTz } from './push.js';
 import { DAY_MS, addDays } from './time.js';
 import { readCaps } from './study-ai.js';
 import { LIVE_CARD } from './calendar.js';
-import { aiBoughtOn, balanceStmt, claimStmt, claimedTiers, dayOf, nextAiBuy, owed, paidItemIds, payStmt, SOURCE, spendStmt, spentExists } from './ledger.js';
+import { aiBoughtOn, balanceStmt, claimStmt, claimedTiers, dayOf, ledgerRowsStmt, nextAiBuy, owed, paidItemIds, payStmt, SOURCE, spendStmt, spentExists } from './ledger.js';
 
 /** XP: counted minutes, 10 per paid finish still finished, and the admin bonus. */
 export function xpOf({ counted, finishes, bonus = 0 }) {
@@ -60,7 +60,7 @@ function reads(db, userId, s, from, to) {
     db.prepare(`SELECT m.space_id, m.item_id AS id, i.type, i.title, m.completed_at FROM marks AS m
         JOIN items AS i ON i.scope = 'c:' || m.space_id AND i.id = m.item_id AND i.deleted_at IS NULL
         WHERE m.user_id = ? AND m.deleted_at IS NULL AND m.hidden = 0 AND m.status IN ${DONE_SQL}`).bind(userId),
-    db.prepare('SELECT source, amount, day, at FROM buddy_ledger WHERE user_id = ?').bind(userId),
+    ledgerRowsStmt(db, userId),
     /* health: labs and office hours missed, assignments left open, in the window; from the day before it, since an
        assignment due then costs on the window's first day (audit L12) */
     db.prepare(`SELECT type, status, date FROM items WHERE scope = 'u:' || ? AND deleted_at IS NULL AND recur IS NULL
@@ -108,7 +108,7 @@ export async function reconcile(db, userId, now = Date.now()) {
   const writes = await db.batch([
     ...(payment ? [payment] : []),
     db.prepare('UPDATE buddy_settings SET reconciled_at = ? WHERE user_id = ?').bind(now, userId),
-    db.prepare('SELECT source, amount, day, at FROM buddy_ledger WHERE user_id = ? ORDER BY at DESC, source').bind(userId),
+    ledgerRowsStmt(db, userId, { newestFirst: true }),
   ]);
 
   /* the state, from the ledger as it now stands */

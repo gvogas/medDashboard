@@ -38,6 +38,7 @@ describe('ledger source keys', () => {
   it('calls anything else unknown', () => {
     expect(parseSource('nope:1')).toEqual({ kind: 'unknown' });
     expect(parseSource('item:z:1')).toEqual({ kind: 'unknown' });
+    expect(parseSource('item:c:short:x')).toEqual({ kind: 'unknown' });
   });
 
   it('lets only a session and a cards payment be raised', () => {
@@ -71,13 +72,13 @@ describe('owed', () => {
     ...more,
     settings: { tz: 'UTC', since: 0, on_at: 0, reconciled_at: T - H, ...more.settings },
   });
-  /* the ledger after `pay` is written at `now`, as D1 writes it: a new source is a new row; a raise updates the row
-     in place, keeping its `at` and taking the larger amount */
+  /* the ledger after `pay` is written at `now`, as D1 writes it: a new source is a new row; a raisable kind updates the row
+     in place, keeping its `at` and taking the larger amount; any other repeated source leaves the row as it is (DO NOTHING) */
   const written = (ledger, pay, now) => {
     const out = ledger.map((l) => ({ ...l }));
     for (const p of pay) {
       const was = out.find((l) => l.source === p.source);
-      if (was) was.amount = Math.max(was.amount, p.amount);
+      if (was) { if (mayRaise(parseSource(p.source).kind)) was.amount = Math.max(was.amount, p.amount); }
       else out.push({ ...p, at: now });
     }
     return out;

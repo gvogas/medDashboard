@@ -1,6 +1,7 @@
-// The Buddy ledger's source keys: the only place that builds or reads the text in a `buddy_ledger` row's
-// `source`. Each payment is keyed by its source key, so nothing pays twice; the formats here are the ones
-// already stored, so they must not change.
+// The Buddy ledger: the source keys (the only place that builds or reads the text in a `buddy_ledger` row's
+// `source`), `owed` (every payment rule, on plain rows), and every write to and read of the ledger's rows.
+// Each payment is keyed by its source key, so nothing pays twice; the formats here are the ones already
+// stored, so they must not change.
 
 import {
   BIG_FINISH_COINS, BIG_TYPES, CARD_COIN_CAP, DAY_MINUTES, FINISH_COINS, FINISHER_COINS, FOCUS_RATE, GRADE_BONUS, LOG_WINDOW_MS,
@@ -294,6 +295,10 @@ export function claimedTiers(rows) {
 
 // ── the writes and reads of the ledger's rows, so no other file holds SQL on `buddy_ledger` ─────
 
+/** The ledger's rows, `{source, amount, day, at}`; `newestFirst` orders them by `at` (latest first), then source. */
+export const ledgerRowsStmt = (db, userId, { newestFirst = false } = {}) =>
+  db.prepare(`SELECT source, amount, day, at FROM buddy_ledger WHERE user_id = ?${newestFirst ? ' ORDER BY at DESC, source' : ''}`).bind(userId);
+
 /** The coins in the ledger: `SELECT` of `{coins}`. */
 export const balanceStmt = (db, userId) => db.prepare('SELECT COALESCE(SUM(amount), 0) AS coins FROM buddy_ledger WHERE user_id = ?').bind(userId);
 
@@ -303,12 +308,12 @@ export const balanceStmt = (db, userId) => db.prepare('SELECT COALESCE(SUM(amoun
  */
 export const nextAiBuy = (day, level) => ({
   sql: 'AND (SELECT count(*) FROM buddy_ledger WHERE user_id = ?1 AND source GLOB ?6) = ?7 - 1',
-  binds: [`buy:ai:${day}:*`, level],
+  binds: [SOURCE.buyAi(day, '*'), level],
 });
 
 /** How many extra AI uses were bought on `day`. */
 export const aiBoughtOn = async (db, userId, day) =>
-  (await db.prepare('SELECT count(*) AS n FROM buddy_ledger WHERE user_id = ? AND source GLOB ?').bind(userId, `buy:ai:${day}:*`).first())?.n ?? 0;
+  (await db.prepare('SELECT count(*) AS n FROM buddy_ledger WHERE user_id = ? AND source GLOB ?').bind(userId, SOURCE.buyAi(day, '*')).first())?.n ?? 0;
 
 /**
  * The extra AI uses bought: `n` on `day`, and `counted` on `day` or, while a window is live, since it `began`
@@ -322,7 +327,7 @@ export async function aiExtrasBought(db, userId, { day, began, beganDay }) {
 
 /**
  * The guarded spend: one INSERT that writes a `cost` spend under `source` only while the balance covers it and
- * `also` ({sql, binds}, an `AND ...` using ?1 = user and binds from ?6) holds. A source already written is left alone,
+ * `also` ({sql, binds}, an `AND ...`) holds. Binds ?1-?5 are fixed (userId, source, cost, day, now); `also`'s binds start at ?6. A source already written is left alone,
  * so a second tap writes nothing.
  */
 export const spendStmt = (db, userId, { source, cost, day, now, also }) => db.prepare(`INSERT INTO buddy_ledger (user_id, source, kind, amount, day, at)
