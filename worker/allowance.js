@@ -132,7 +132,8 @@ function usageTally() {
  * - `claim()` spends one use, or throws the kind's cap error (reads: outline_limit with retry-after;
  *   cards: study_ai_cap {retryAfter, extra, paste: true});
  * - `usage.add(model, u)` takes a model call's tokens;
- * - `done(provider)` records the neurons, and for cards one generation under `provider`;
+ * - `done(provider)` records the neurons, and for cards one generation under `provider`; it never
+ *   throws (a failed usage write is logged), so a run that answered stays answered;
  * - `failed(code)` records the neurons with no generation and gives the use back when it was
  *   claimed, `code` is in GIVEN_BACK and the day's give-backs allow it; resolves to whether it
  *   was given, and never throws.
@@ -154,8 +155,11 @@ export async function openAllowance(env, userId, kind, now = Date.now()) {
       resetAt = r.resetAt;
     },
     async done(provider) {
-      if (kind === 'cards') await recordUsage(db, day, kind, provider, usage.neurons, now, 1);
-      else if (usage.neurons > 0) await recordUsage(db, day, kind, null, usage.neurons, now, 0);
+      /* the run answered: a usage write that fails is logged, never turned into a failed run */
+      try {
+        if (kind === 'cards') await recordUsage(db, day, kind, provider, usage.neurons, now, 1);
+        else if (usage.neurons > 0) await recordUsage(db, day, kind, null, usage.neurons, now, 0);
+      } catch (e) { console.error(`allowance ${kind}: usage not recorded:`, e?.message || e); }
     },
     async failed(code) {
       let given = false;

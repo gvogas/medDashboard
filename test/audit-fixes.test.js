@@ -49,7 +49,7 @@ describe('Generate here counts what the model cost, whatever came back', () => {
     await clearMeta();
     await signIn('af-ai-empty');
     const e = { DB: env.DB, AI: ai([]) };
-    for (let i = 0; i < 2; i++) await expect(generateCards(e, 'u-af-ai-empty', body)).rejects.toMatchObject({ status: 502, body: { error: 'outline_unreadable' } });
+    for (let i = 0; i < 2; i++) await expect(generateCards(e, 'u-af-ai-empty', body)).rejects.toMatchObject({ status: 502, body: { error: 'outline_unreadable', paste: true } });
     expect((await studyAiStatus(e, 'u-af-ai-empty')).left).toBe(3);                 /* the person's uses are untouched, as before */
     const today = (await studyAiAdmin(env.DB)).today;
     /* each failed call is two model runs: askJson asks once more when the first answer has nothing usable */

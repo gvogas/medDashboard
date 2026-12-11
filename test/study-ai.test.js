@@ -32,6 +32,14 @@ describe('Generate here', () => {
     expect(admin.last14).toHaveLength(14);
   });
 
+  it('a model that throws answers 503 outline_unavailable with paste: true, and the use comes back', async () => {
+    await clearMeta();
+    const id = await user();
+    await expect(generateCards({ DB: env.DB, AI: ai({ error: 'AiError: 3043: Internal server error' }) }, id, body()))
+      .rejects.toMatchObject({ status: 503, body: { error: 'outline_unavailable', paste: true } });
+    expect((await studyAiStatus({ DB: env.DB, AI: ai() }, id)).left).toBe(3);
+  });
+
   it('closes for everyone once the day passes the neuron ceiling', async () => {
     await clearMeta();
     await caps({ perUser: 3, extraMax: 2, ceiling: 100 });

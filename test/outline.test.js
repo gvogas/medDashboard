@@ -272,6 +272,21 @@ describe('POST /api/outline', () => {
     }
   });
 
+  it('a read that answered stays answered when writing its usage fails', async () => {
+    const call = await signIn('outline-usage-down');
+    /* env.DB, except that the day's usage cannot be written */
+    const DB = new Proxy(env.DB, { get: (db, k) => (k === 'prepare'
+      ? (sql) => { if (sql.includes("'byKind'")) throw new Error('D1 is down'); return db.prepare(sql); }
+      : typeof db[k] === 'function' ? db[k].bind(db) : db[k]) });
+    const ai = fakeAi(MODEL_REPLY);
+    const run = ai.run; ai.run = async (...a) => ({ ...await run(...a), usage: { prompt_tokens: 1311, completion_tokens: 1576 } });
+    const url = BASE + '/api/outline?name=a.txt';
+    const res = await handleApi(new Request(url, { method: 'POST', headers: { cookie: call.cookie, 'content-type': 'text/plain' }, body: OUTLINE }), { ...env, DB, AI: ai }, new URL(url));
+    expect(res.status).toBe(200);
+    expect((await res.json()).code).toBe('PHARM101');
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM error_log WHERE user_id = 'u-outline-usage-down'").first()).toEqual({ n: 0 });
+  });
+
   it('puts every failed read in the error log with its code, the expected ones too', async () => {
     const call = await signIn('outline-log');
     await call('/api/outline?name=a.txt', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'too short' });
