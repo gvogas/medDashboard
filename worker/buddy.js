@@ -11,13 +11,11 @@ import {
 } from '../src/core/buddy-rules.ts';
 import { json, readJson, HttpError } from './http.js';
 import { requireUser } from './auth.js';
-import { localNow, validTz } from './push.js';
+import { validTz } from './push.js';
 import { DAY_MS, addDays } from './time.js';
 import { readCaps } from './study-ai.js';
 import { LIVE_CARD } from './calendar.js';
-
-/** The local YYYY-MM-DD of a time in the zone `tz`. */
-export const dayOf = (ms, tz) => localNow(tz, ms).day;
+import { dayOf } from './ledger.js';
 
 /** Whether `ms` is a time a Date can hold: a bad stored row is skipped, not thrown on. */
 const validTime = (ms) => Number.isFinite(ms) && Math.abs(ms) <= 8.64e15;

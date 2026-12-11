@@ -17,7 +17,7 @@ import { deleteAccountStmts } from './leaving.js';
 import { DAY_MS } from './time.js';
 import { MESSAGE_MAX } from '../src/core/shared.ts';
 import { GRANT_MAX, XP_BONUS_MAX } from '../src/core/buddy-rules.ts';
-import { dayOf } from './buddy.js';
+import { dayOf } from './ledger.js';
 
 /* The newest file in migrations/; a test keeps it in step. */
 export const LATEST_MIGRATION = '0013_leaderboard_indexes.sql';

@@ -13,7 +13,7 @@ import { askJson, modelAnswer } from './ai.js';
 import { DAY_MS } from './time.js';
 import { cardsPrompt, cutText, HERE_LIMIT, LEVELS, TOPIC_MAX } from '../src/core/study-prompts.ts';
 import { checkCards, CARDS_MAX, parseAnswer } from '../src/core/study-answers.ts';
-import { dayOf } from './buddy.js';
+import { dayOf } from './ledger.js';
 
 export const DEFAULT_CAPS = { perUser: 3, extraMax: 2, ceiling: 4000 };
 export const CAP_LIMITS = { perUser: [0, 20], extraMax: [0, 5], ceiling: [0, 9000] };
