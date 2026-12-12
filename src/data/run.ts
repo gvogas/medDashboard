@@ -172,22 +172,28 @@ function teardown() {
     fullscreen(false)
 }
 
+/* True while a natural end reads the kept run: a tick or visibility change meanwhile finds the run still there, and leaves it to that read. */
+let settling = false
+
 /** Log the run and clear it. `natural`: its clock ran out here (not Stop & log), so the clock another tab kept is checked first. */
 async function finish(natural = false) {
-    if (!run) return
+    if (!run || (natural && settling)) return
     const ended = run
-    run = null   /* while the kept run is read, no tick ends it twice */
-    let again = false
+    let event: RunEvent | null = "end"   /* null: another end took over while the kept run was read */
     try {
-        const settled = await kept.settle(slot, ended, natural)
+        settling = natural
+        let settled
+        try { settled = await kept.settle(slot, ended, natural) } finally { settling = false }
+        if (run !== ended) { event = null; return }   /* signed out, or ended by Stop & log, meanwhile */
         if (settled.outcome === "carryOn") {
             /* another tab kept it paused or skipped and its clock as kept is not done: take that clock and carry on (audit T1) */
             run = settled.run
             lastStep = stepKey(run)
             if (run.pausedAt !== null) releaseScreen()
-            again = true   /* the run is still there: a tick, not an end */
+            event = "tick"   /* the run is still there: a tick, not an end */
             return
         }
+        run = null
         teardown()
         // Another tab of this device may have logged this run already.
         if (settled.outcome === "log") {
@@ -215,7 +221,7 @@ async function finish(natural = false) {
         }
         if (!ended.pausedAt && timer.read(ended).done) chime("done")
     } catch {
-        again = true
+        event = "tick"
         teardown()
         /* kept paused where it stopped, so it neither loses nor gains minutes before it is logged; kept in memory too, so Stop & log can be tried again */
         const paused = ended.pausedAt === null ? { ...ended, ...timer.pause(ended) } : ended
@@ -223,7 +229,7 @@ async function finish(natural = false) {
         await slot.set(paused).catch(() => {})
         toast("Your study time could not be saved, so the run is kept paused. Try Stop & log again.", { error: true, ms: TOAST_LONG_MS })
     } finally {
-        emit(again ? "tick" : "end")   /* the page leaves the run behind, unless it is still there to try again */
+        if (event) emit(event)   /* the page leaves the run behind, unless it is still there to try again */
     }
 }
 

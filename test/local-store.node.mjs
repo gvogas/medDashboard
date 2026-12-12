@@ -673,6 +673,23 @@ test('act on a run another tab logged returns gone and leaves the kept run empty
  }
  assert.deepEqual(await keptRun.settle(stale, soloRun(), true, RUN_T0 + 10 * RUN_MIN), { outcome: 'gone' });
 });
+test('a room run keeps its own clock on act and logs on a natural settle; resume on a running run is a no-op', async () => {
+ const room = { id: 'room-1', joinedAt: RUN_T0, joinedStudyMs: 0, earlierMs: 0 };
+ const { stale } = await twoTabs(soloRun({ id: 'r-room-1', room, pausedAt: RUN_T0 + 2 * RUN_MIN }));
+ const local = soloRun({ id: 'r-room-1', room });
+ const acted = await keptRun.act(stale, local, { type: 'pick', courseId: 'x', itemId: 'i' }, RUN_T0 + 3 * RUN_MIN);
+ assert.equal(acted.outcome, 'running');
+ assert.equal(acted.run.pausedAt, null);
+ assert.equal(acted.run.courseId, 'x');
+ const settled = await keptRun.settle(stale, local, true, RUN_T0 + 10 * RUN_MIN);
+ assert.equal(settled.outcome, 'log');
+ assert.equal(settled.run.pausedAt, null);
+ /* resume when the kept run is running changes nothing */
+ const solo = soloRun({ id: 'run-solo' });
+ await second.meta.set('studyRun', solo);
+ const resumed = await keptRun.act(stale, solo, { type: 'resume' }, RUN_T0 + 4 * RUN_MIN);
+ assert.deepEqual(resumed, { outcome: 'running', run: solo });
+});
 test('a new run started in the other tab returns replaced', async () => {
  const newer = soloRun({ id: 'run-2', startedAt: RUN_T0 + 20 * RUN_MIN });
  const { stale } = await twoTabs(newer);
