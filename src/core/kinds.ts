@@ -54,6 +54,7 @@ const sharedCard = (r: Row): SharedCard => ({ ...normalizeCard(r as unknown as R
  * whether a class's removed row stays as a tombstone for you to keep or dismiss (spec §13),
  * and how a row of it is read.
  */
+/* shared_decks ranks like decks (0) through `kind`, though nothing can be pending on it: it is not writable. */
 export const SHARED = {
   shared_courses: { kind: 'courses', writable: true, keepsClassTombstones: false, normalize: sharedCourse },
   shared_items: { kind: 'items', writable: true, keepsClassTombstones: true, normalize: sharedItem },

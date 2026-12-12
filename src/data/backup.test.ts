@@ -28,6 +28,7 @@ describe("the backup file", () => {
         const f = backupFile(source(), [{ key: "items:i1" }], [], new Date("2026-10-20T12:00:00Z"))
         expect(f).toMatchObject({ app: "Term", format: BACKUP_FORMAT, exportedAt: "2026-10-20T12:00:00.000Z", account: { id: "u1", username: "sam" } })
         expect(f.personal.items.map((it) => it.id)).toEqual(["i1"])
+        expect(Object.keys(f.personal)).toEqual(["courses", "items", "quotes", "studySessions", "achievements", "decks", "cards", "cardState", "cardReviews"])
         expect(f.classes).toHaveLength(1)
         expect(f.classes[0]).toMatchObject({ id: "s1", name: "Anatomy", prefs: { spaceId: "s1" } })
         expect(f.classes[0].items.map((it) => it.id)).toEqual(["x1"])

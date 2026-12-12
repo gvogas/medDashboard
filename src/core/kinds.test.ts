@@ -33,6 +33,8 @@ describe("record kinds", () => {
         expect(KIND_LIST.filter((k) => KINDS[k].earns).sort()).toEqual(["card_reviews", "items", "marks", "study_sessions"])
         for (const k of ["study_sessions", "items", "marks", "card_reviews"]) expect(earns(op(`${k}:a`))).toBe(true)
         for (const k of ["courses", "quotes", "achievements", "space_prefs", "decks", "cards", "card_state"]) expect(earns(op(`${k}:a`))).toBe(false)
+        /* a delete of an earning kind still earns */
+        expect(earns(op("items:a", "delete"))).toBe(true)
         /* a shared row's edit and the profile pay nothing */
         expect(earns(op("shared_items:c:abcdefghijkl:a"))).toBe(false)
         expect(earns(op("profile"))).toBe(false)

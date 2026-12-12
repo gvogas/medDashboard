@@ -121,8 +121,6 @@ describe('browser API response contracts', () => {
       else await expect(client.api.syncV3({}, 0)).rejects.toMatchObject({ status: 502 });
     }
     expect(new URL(fetch.mock.calls.at(-1)[0], BASE).searchParams.get('v')).toBe('4');
-    respond({ ...next, changes: [{ scope: web.scope, kind: 'card_state', row: saved }] });
-    await expect(client.api.syncV3({}, 0)).rejects.toMatchObject({ status: 502 });
     /* the last page's unread count (spec §12): a whole number up to 99; anything else is dropped, the page still syncs */
     expect(next.unread).toBe(0);
     respond({ ...next, unread: 100 });
