@@ -1,19 +1,15 @@
 // The database is authoritative; memory is a render cache, never the shared queue.
 import { openDb, deleteDb, STORES as stores } from './db.ts';
-import { normalizeItem, normalizeCourse, normalizeQuote, normalizeStudySession, normalizeAchievement, normalizeMark, normalizeSpacePref, normalizeFlow, normalizePrefs, normalizeDeck, normalizeCard, normalizeCardState, normalizeCardReview, DEFAULT_COAT } from './model.ts';
-import { parseKey, sharedKey, stable, meaningfulMark, MARK_DEFAULTS, SHARED_STORES, TOMBSTONE_TTL_MS, type SharedCardStore, type SharedStore } from './shared.ts';
+import { normalizeMark, normalizeFlow, normalizePrefs, DEFAULT_COAT } from './model.ts';
+import { parseKey, sharedKey, stable, meaningfulMark, MARK_DEFAULTS, TOMBSTONE_TTL_MS, type SharedStore } from './shared.ts';
+import { KINDS, KIND_LIST, SHARED, SHARED_STORES, type Kind, type RawOf } from './kinds.ts';
 import { parseMaintenance } from './maintenance.ts';
 import type { Access, Accessor, Conflict, Db, PendingOp, Row, Rows } from './db.ts';
 import type { Raw, RawCourse, RawItem } from './model.ts';
 import type { Achievement, Card, CardReview, CardState, Coat, Course, Deck, Item, Mark, Profile, Quote, SharedCard, SharedCourse, SharedDeck, SharedItem, Space, SpacePref, StudySession } from './types.ts';
 
-/** The kinds of row the store keeps, each in its own object store. */
-export type Kind = 'items' | 'courses' | 'quotes' | 'study_sessions' | 'achievements' | 'marks' | 'space_prefs' | 'decks' | 'cards' | 'card_state' | 'card_reviews';
-/** What each kind's normalizer takes. */
-interface RawOf {
-  items: RawItem; courses: RawCourse; quotes: Raw<Quote>; study_sessions: Raw<StudySession>; achievements: Raw<Achievement>; marks: Raw<Mark>; space_prefs: Raw<SpacePref>
-  decks: Raw<Deck>; cards: Raw<Card>; card_state: Raw<CardState>; card_reviews: Raw<CardReview>
-}
+/** The kinds of row the store keeps (src/core/kinds.ts). */
+export type { Kind } from './kinds.ts';
 /** A row to save, with its kind. */
 export type SaveRow = { [K in Kind]: { kind: K; row: RawOf[K] } }[Kind];
 /** What the store says happened: a change here, in another tab, from a sync, and so on. */
@@ -60,34 +56,14 @@ export const data: {
 const dirty: Record<string, string> = {};
 export const conflicts: Conflict[] = [];
 const listeners = new Set<(evt: StoreEvent) => void>();
-const normal: { [K in Kind]: (raw: RawOf[K]) => Rows[K] } = {
-  items: normalizeItem, courses: normalizeCourse, quotes: normalizeQuote, study_sessions: normalizeStudySession, achievements: normalizeAchievement, marks: normalizeMark, space_prefs: normalizeSpacePref,
-  decks: normalizeDeck, cards: normalizeCard, card_state: normalizeCardState, card_reviews: normalizeCardReview,
-};
-const kinds = Object.keys(normal) as Kind[];
+const kinds = KIND_LIST;
 /* A stored or downloaded row may hold anything; each normalizer takes whatever it is given. */
-const normalizer = (kind: Kind) => normal[kind] as (raw: unknown, index?: number) => Rows[Kind];
-/* A shared row keeps its scope, who last wrote it and, for an item, the team's fields. */
-const normalShared = {
-  shared_courses: (r: Row): SharedCourse => ({ ...normalizeCourse(r as unknown as RawCourse), scope: r.scope as string, updatedBy: (r.updatedBy as string | null) ?? null }),
-  shared_items: (r: Row): SharedItem => ({
-    ...normalizeItem(r as unknown as RawItem), scope: r.scope as string, updatedBy: (r.updatedBy as string | null) ?? null,
-    assignees: Array.isArray(r.assignees) ? r.assignees as string[] : [], completedBy: (r.completedBy as string | null) ?? null,
-    deletedAt: typeof r.deletedAt === 'number' ? r.deletedAt : null,
-  }),
-};
-const normalSharedCards = {
-  shared_decks: (r: Row): SharedDeck => ({ ...normalizeDeck(r as unknown as Raw<Deck>), scope: r.scope as string }),
-  shared_cards: (r: Row): SharedCard => ({ ...normalizeCard(r as unknown as Raw<Card>), scope: r.scope as string }),
-};
-/* The shared store a change of `kind` goes to: only courses and items are shared. */
+const normalizer = (kind: Kind) => KINDS[kind].normalize as (raw: unknown, index?: number) => Rows[Kind];
 /* A removed class item past the server's tombstone time: the purge has taken it, unless your mark
    holds something (then it waits for you, and the purge keeps it as yours: spec §13). */
 const expired = (r: { scope: string; id: string; deletedAt?: unknown }, marks: Mark[]) =>
   typeof r.deletedAt === 'number' && r.deletedAt < Date.now() - TOMBSTONE_TTL_MS
   && !marks.some((m) => m.spaceId === r.scope.slice(2) && m.itemId === r.id && meaningfulMark(m as unknown as Record<string, unknown>));
-const sharedStoreOf = (kind: Kind): SharedStore | null => (kind === 'courses' ? 'shared_courses' : kind === 'items' ? 'shared_items' : null);
-const sharedCardStoreOf = (kind: Kind): SharedCardStore | null => (kind === 'decks' ? 'shared_decks' : kind === 'cards' ? 'shared_cards' : null);
 /* Which tab queued an edit. It lasts as long as the tab, reloads included: a new id on
    every load made an unsynced edit look like another tab's once the page reloaded. */
 const owner = (() => {
@@ -147,13 +123,13 @@ export async function reload(): Promise<void> {
   });
   if (db !== handle) return;
   for (const kind of kinds) (data as Record<Kind, Rows[Kind][]>)[kind] = snapshot[kind].filter((r) => !hidden.has(kind + ':' + r.id)).map(normalizer(kind));
-  data.shared_courses = snapshot.shared_courses.filter((r) => !hidden.has(sharedKey('shared_courses', r.scope, r.id))).map((r) => normalShared.shared_courses(r as unknown as Row));
-  const sharedItems = snapshot.shared_items.filter((r) => !hidden.has(sharedKey('shared_items', r.scope, r.id))).map((r) => normalShared.shared_items(r as unknown as Row));
+  data.shared_courses = snapshot.shared_courses.filter((r) => !hidden.has(sharedKey('shared_courses', r.scope, r.id))).map((r) => SHARED.shared_courses.normalize(r as unknown as Row));
+  const sharedItems = snapshot.shared_items.filter((r) => !hidden.has(sharedKey('shared_items', r.scope, r.id))).map((r) => SHARED.shared_items.normalize(r as unknown as Row));
   data.shared_items = sharedItems.filter((r) => !r.deletedAt);
   data.removed_items = sharedItems.filter((r) => !!r.deletedAt && !expired(r, data.marks));
   data.spaces = snapshot.spaces;
-  data.shared_decks = snapshot.shared_decks.map((r) => normalSharedCards.shared_decks(r as unknown as Row));
-  data.shared_cards = snapshot.shared_cards.map((r) => normalSharedCards.shared_cards(r as unknown as Row));
+  data.shared_decks = snapshot.shared_decks.map((r) => SHARED.shared_decks.normalize(r as unknown as Row));
+  data.shared_cards = snapshot.shared_cards.map((r) => SHARED.shared_cards.normalize(r as unknown as Row));
   index();
   data.profile = snapshot.profile || null;
   for (const key of Object.keys(dirty)) delete dirty[key];
@@ -249,7 +225,7 @@ function deleteRow(kind: Kind, id: string, after?: (a: Accessor) => Promise<void
     await after?.(a);
   });
 }
-const clean = <K extends Kind>(r: { kind: K; row: RawOf[K] }) => ({ kind: r.kind, row: normal[r.kind](structuredClone(r.row)) });
+const clean = <K extends Kind>(r: { kind: K; row: RawOf[K] }) => ({ kind: r.kind, row: (KINDS[r.kind].normalize as (raw: unknown) => Rows[Kind])(structuredClone(r.row)) });
 /** Save many rows, `[{ kind, row }]`, as one change: one transaction, one reload, one broadcast. */
 export function saveRows(rows: SaveRow[]): Promise<Rows[Kind][]> {
   const cleaned = rows.map(clean);
@@ -282,7 +258,7 @@ export function saveMark(row: Raw<Mark>): Promise<Mark> {
 }
 /** Save a class's or a project's course or item; it uploads with the row it started from (spec §6 Push). The UI calls this from Stage 4. */
 export function saveShared(store: SharedStore, row: Row & { scope: string }): Promise<SharedCourse | SharedItem> {
-  const normalized = normalShared[store](structuredClone(row));
+  const normalized = SHARED[store].normalize(structuredClone(row));
   return mutate(async (a) => {
     const shared = a(store) as unknown as Access<'shared_items'>;
     const before = await shared.get([normalized.scope, normalized.id]);
@@ -413,7 +389,7 @@ export function rejectOperation(op: PendingOp, current: Row | null | undefined, 
     const s = rowStore(op.key), scope = parseKey(op.key).scope;
     /* a class item another editor deleted stays as its tombstone (Stage 5 plan, Decision 6) */
     const kept = s === 'shared_items' && !!scope?.startsWith('c:');
-    if (current && (!current.deletedAt || kept)) await a(s).put(kept ? normalShared.shared_items({ ...current, scope: scope! }) : wrap(op.key, current));
+    if (current && (!current.deletedAt || kept)) await a(s).put(kept ? SHARED.shared_items.normalize({ ...current, scope: scope! }) : wrap(op.key, current));
     else if (op.key !== 'profile') await a(s).del(rowId(op.key));
     return true;
   }, 'synced');
@@ -451,23 +427,15 @@ export function applyPage(page: Page, reset: boolean | string[] = false): Promis
         else await a(kind).put(normalizer(kind)(row));
         continue;
       }
-      /* a class's decks and cards: read only until sharing (Stage 7), so nothing of yours is pending on them */
-      const cs = sharedCardStoreOf(kind);
-      if (cs) {
-        const store = a(cs) as unknown as Access<'shared_cards'>;
-        const local = await store.get([scope, row.id]);
-        if (local && local.revision! > row.revision!) continue;
-        if (row.deletedAt) await store.del([scope, row.id]);
-        else await store.put(normalSharedCards[cs]({ ...row, scope }) as SharedCard);
-        continue;
-      }
-      const s = sharedStoreOf(kind);
-      if (!s || await a('pending').get(sharedKey(s, scope, row.id))) continue;
+      /* a space's row: your own edit pending on it holds it, but a class's decks and cards are
+         read only until sharing (Stage 7), so nothing of yours is pending on them */
+      const s = KINDS[kind].shared;
+      if (!s || (SHARED[s].writable && await a('pending').get(sharedKey(s, scope, row.id)))) continue;
       const store = a(s) as unknown as Access<'shared_items'>;
       const local = await store.get([scope, row.id]);
       if (local && local.revision! > row.revision!) continue;
-      if (row.deletedAt && !(s === 'shared_items' && scope.startsWith('c:'))) await store.del([scope, row.id]);
-      else await store.put(normalShared[s]({ ...row, scope }) as SharedItem);
+      if (row.deletedAt && !(SHARED[s].keepsClassTombstones && scope.startsWith('c:'))) await store.del([scope, row.id]);
+      else await store.put(SHARED[s].normalize({ ...row, scope }) as SharedItem);
     }
     /* the server never says when it purges a removed item: drop the ones past their time */
     const marks = await a('marks').all();
