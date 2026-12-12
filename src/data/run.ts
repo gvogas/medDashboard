@@ -179,6 +179,7 @@ let settling = false
 async function finish(natural = false) {
     if (!run || (natural && settling)) return
     const ended = run
+    let basis = ended   /* what a failed log keeps: the run with the clock as kept, once that is read */
     let event: RunEvent | null = "end"   /* null: another end took over while the kept run was read */
     try {
         settling = natural
@@ -194,6 +195,7 @@ async function finish(natural = false) {
             return
         }
         run = null
+        if (settled.outcome === "log") basis = settled.run
         teardown()
         // Another tab of this device may have logged this run already.
         if (settled.outcome === "log") {
@@ -224,7 +226,7 @@ async function finish(natural = false) {
         event = "tick"
         teardown()
         /* kept paused where it stopped, so it neither loses nor gains minutes before it is logged; kept in memory too, so Stop & log can be tried again */
-        const paused = ended.pausedAt === null ? { ...ended, ...timer.pause(ended) } : ended
+        const paused = basis.pausedAt === null ? { ...basis, ...timer.pause(basis) } : basis
         run = paused
         await slot.set(paused).catch(() => {})
         toast("Your study time could not be saved, so the run is kept paused. Try Stop & log again.", { error: true, ms: TOAST_LONG_MS })
