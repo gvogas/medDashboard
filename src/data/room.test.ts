@@ -10,7 +10,7 @@ const fake = vi.hoisted(() => ({
 }))
 vi.mock("@/core/api", async (orig) => ({ ...(await orig<typeof import("@/core/api")>()), api: { rooms: fake.rooms } }))
 
-import { closeRealStore, openRealStore } from "@/test/real-store"
+import { closeRealStore, FAKE_TIMERS, openRealStore } from "@/test/real-store"
 import * as run from "./run"
 import { hostClock, joinRoom, leaveRoom, poll, resetRoom, roomNow, sendChat, startRoom } from "./room"
 import { currentToast, hideToast } from "./toast"
@@ -44,7 +44,7 @@ function view(extra: { members?: RoomMember[]; pausedAt?: number | null; endedAt
 
 beforeEach(async () => {
     store = await openRealStore()
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] })
+    vi.useFakeTimers(FAKE_TIMERS)
     vi.setSystemTime(T0 + 10 * MIN)
     Object.values(fake.rooms).forEach((f) => f.mockReset())
     fake.rooms.leave.mockResolvedValue(null)
@@ -148,7 +148,10 @@ describe("a room run", () => {
         vi.setSystemTime(T0 + 15 * MIN)
         await leaveRoom()
         expect(store.data.study_sessions.map((s) => [s.id, s.studyMinutes])).toEqual([["r-room00000001", 5]])
-        const first = { ...store.data.study_sessions[0] }
+        /* the first write uploads: the server gives the row a revision, which the next write must keep */
+        const op = (await store.pending()).find((o) => o.key === "study_sessions:r-room00000001")!
+        await store.settleOperation(op, { ...op.body!, revision: 3 })
+        expect(store.data.study_sessions[0]).toMatchObject({ revision: 3 })
         vi.setSystemTime(T0 + 20 * MIN)
         fake.rooms.join.mockResolvedValue(view({ members: [member("host"), member(me(), { joinedAt: T0 + SKEW + 10 * MIN, joinedStudyMs: 20 * MIN, earlierMs: 5 * MIN })] }))
         await joinRoom("room00000001", "bio", null, "BIO")
@@ -156,7 +159,8 @@ describe("a room run", () => {
         await leaveRoom()
         /* one row, written again with the total, and its revision kept so that it updates the first */
         expect(store.data.study_sessions.map((s) => [s.id, s.studyMinutes])).toEqual([["r-room00000001", 9]])
-        expect(store.data.study_sessions[0]).toMatchObject({ revision: first.revision, startedAt: T0 + 10 * MIN })
+        expect(store.data.study_sessions[0]).toMatchObject({ revision: 3, startedAt: T0 + 10 * MIN })
+        expect((await store.pending()).find((o) => o.key === "study_sessions:r-room00000001")).toMatchObject({ revision: 3 })
     })
 })
 

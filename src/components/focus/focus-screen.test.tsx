@@ -17,7 +17,7 @@ vi.mock("@/core/api", async (importOriginal) => ({
     spotifyRetryAt: () => 0,
 }))
 
-import { closeRealStore, openRealStore } from "@/test/real-store"
+import { closeRealStore, FAKE_TIMERS, openRealStore, settle } from "@/test/real-store"
 import * as focus from "@/data/run"
 import { onKeydown } from "@/data/keyboard"
 import { getStudyBadge, notify } from "@/bridge"
@@ -50,7 +50,7 @@ beforeEach(async () => {
     await store.saveItem({ id: "e1", type: "quiz", title: "Brachial plexus quiz", courseId: "anat", date: "2026-10-01", status: "todo" })
     await store.saveStudySession({ id: "s0", courseId: "anat", itemId: null, startedAt: new Date(2026, 8, 28, 9).getTime(), studyMinutes: 20, roundsDone: 0, note: "", manual: false })
     /* the IndexedDB stand-in runs on setImmediate, so that one stays real */
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] })
+    vi.useFakeTimers(FAKE_TIMERS)
     vi.setSystemTime(T0)
     document.body.innerHTML = '<div id="app"><aside id="side"></aside><div id="page"></div></div>'
     Object.assign(ui, { focus: false, focusMusic: false, view: "study", study: { courseId: "anat", itemId: "e1" } })
@@ -70,8 +70,6 @@ afterEach(async () => {
     await closeRealStore()
 })
 
-/* the real store's reads and writes run on setImmediate, so settling waits on a few of those */
-const settle = () => act(async () => { for (let i = 0; i < 60; i++) await new Promise<void>((resolve) => setImmediate(resolve)) })
 /* the session that started last */
 const latest = () => [...store.data.study_sessions].sort((a, b) => a.startedAt - b.startedAt).at(-1)
 /* the run reads the clock, so jump it and let one 250 ms tick redraw, rather than

@@ -22,7 +22,7 @@ vi.mock("@/core/store", async (orig) => {
         },
     }
 })
-import { closeRealStore, openRealStore } from "@/test/real-store"
+import { closeRealStore, FAKE_TIMERS, openRealStore, settle } from "@/test/real-store"
 import * as focus from "@/data/run"
 import { getStudyBadge, notify, subscribe } from "@/bridge"
 import {
@@ -62,8 +62,6 @@ const session = (startedAt: number, studyMinutes: number): StudySession =>
     ({ id: String(startedAt), courseId: "anat", itemId: null, startedAt, studyMinutes, roundsDone: 0, note: "", manual: false })
 
 let store: Awaited<ReturnType<typeof openRealStore>>
-/* the real store's reads and writes (fake-indexeddb runs them on setImmediate, which the fake timers leave alone) settle */
-const settle = () => act(async () => { for (let i = 0; i < 60; i++) await new Promise<void>((resolve) => setImmediate(resolve)) })
 const sessions = () => store.data.study_sessions
 const keptRun = async () => (await store.meta.get("studyRun")) ?? null
 
@@ -318,14 +316,14 @@ describe("editing the flow", () => {
         await applyPreset(0)
         hideToast()
         await applyPreset(1)
+        expect(currentToast()).toBeNull()                /* a preset replacing a preset offers no Undo */
         runToastAction()
-        await Promise.resolve()
+        await settle()
         expect(flow()).toEqual({ steps: [["study", 50], ["break", 10]], rounds: 3 })
     })
 
-    it("reads a damaged saved flow as the default", () => {
-        /* a damaged flow is in the render cache, as a bad row from the server would leave it */
-        store.data.profile!.studyFlow = { steps: [["break", 5]], rounds: 2 } as Flow
+    it("reads a damaged saved flow as the default", async () => {
+        await store.saveProfile({ studyFlow: { steps: [["break", 5]], rounds: 2 } })
         const { result } = renderHook(() => useFlow())
         expect(result.current).toEqual(CLASSIC)
     })
@@ -348,7 +346,7 @@ describe("a run", () => {
             return value
         })
         /* the IndexedDB stand-in runs on setImmediate, so that one stays real */
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] })
+        vi.useFakeTimers(FAKE_TIMERS)
         vi.setSystemTime(T0)
         ui.study = { courseId: "anat", itemId: null }
     })
@@ -711,12 +709,12 @@ describe("a run", () => {
         it("takes up a new run the other tab started, with a start", async () => {
             await begin(FIVE)
             await tickFor(MIN)
-            const other = { ...(await keptRun() as object), id: "other-tab-run", startedAt: Date.now() - 10 * MIN }
+            const other = { ...(await keptRun() as object), id: "other-tab-run", startedAt: Date.now() - 2 * MIN }
             await store.meta.set("studyRun", other)
             events.length = 0
             await act(() => skip())
             expect(events).toEqual(["start"])
-            expect(focus.read()).toMatchObject({ studyMs: 5 * MIN, kind: "break" })   /* the other run's clock: ten minutes in, past the study step */
+            expect(focus.read()).toMatchObject({ studyMs: 2 * MIN, kind: "study" })   /* the other run's clock: two minutes in, and live */
             expect(await keptRun()).toEqual(other)           /* the stale tab saved nothing over it */
         })
     })

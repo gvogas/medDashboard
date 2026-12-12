@@ -1,28 +1,16 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { stubMatchMedia } from "@/components/test-media"
 
 // The timer cards and the corner dock over the real study-timer.ts, run.ts and core/timer.ts,
 // on the real store (fake-indexeddb, src/test/real-store.ts): the device's meta store where
-// run.ts keeps the run, the sessions it logs, and the profile saves. Profile saves are counted
-// by a wrapper around the real saveProfile.
-const fake = vi.hoisted(() => ({ profileSaves: null as unknown as Mock<(patch: unknown) => void> }))
-vi.mock("@/core/store", async (orig) => {
-    const real = await orig<typeof import("@/core/store")>()
-    fake.profileSaves = vi.fn<(patch: unknown) => void>()
-    return {
-        ...real,
-        saveProfile: async (patch: Parameters<typeof real.saveProfile>[0]) => {
-            fake.profileSaves(patch)
-            return real.saveProfile(patch)
-        },
-    }
-})
+// run.ts keeps the run, the sessions it logs, and the profile saves. A save is counted as a
+// change event from the store.
 vi.mock("@/data/query", () => ({ termStart: () => null, schoolCal: () => null }))
 const actions = vi.hoisted(() => ({ openCourse: vi.fn(), openSettings: vi.fn(), openSession: vi.fn() }))
 vi.mock("@/data/actions", () => actions)
 
-import { closeRealStore, openRealStore } from "@/test/real-store"
+import { closeRealStore, FAKE_TIMERS, openRealStore, settle } from "@/test/real-store"
 import * as focus from "@/data/run"
 import { normalizeItem } from "@/core/model"
 import { notify } from "@/bridge"
@@ -42,6 +30,9 @@ beforeAll(() => {
 })
 
 let store: Awaited<ReturnType<typeof openRealStore>>
+/* the store's change events since the test's own setup: what the card saved */
+let saves = 0
+let unsubscribe = () => {}
 
 beforeEach(async () => {
     store = await openRealStore({ studyFlow: structuredClone(CLASSIC), studyPrefs: { goal: 60 } })
@@ -52,14 +43,16 @@ beforeEach(async () => {
     await store.saveItem({ id: "e1", type: "quiz", title: "Brachial plexus quiz", courseId: "anat", date: "2026-10-01", status: "todo" })
     await store.saveItem({ id: "e0", type: "quiz", title: "Done quiz", courseId: "anat", date: "2026-09-20", status: "done" })
     await store.saveItem({ id: "p1", type: "exam", title: "Cardio exam", courseId: "phys", date: "2026-10-03", status: "todo" })
-    fake.profileSaves.mockClear()
+    saves = 0
+    unsubscribe = store.subscribe(() => { saves++ })
     /* the IndexedDB stand-in runs on setImmediate, so that one stays real */
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] })
+    vi.useFakeTimers(FAKE_TIMERS)
     vi.setSystemTime(T0)
     Object.assign(ui, { focus: false, view: "study", bg: "med", study: { courseId: null, itemId: null } })
     ui.hist.undo = null
 })
 afterEach(async () => {
+    unsubscribe()
     cleanup()
     focus.reset()
     act(() => notify())
@@ -70,8 +63,6 @@ afterEach(async () => {
 
 const flow = () => store.data.profile!.studyFlow as Flow
 const region = (name: string) => screen.getByRole("region", { name })
-/* the store's saves (fake-indexeddb runs them on setImmediate) and the redraws after them settle */
-const settle = () => act(async () => { for (let i = 0; i < 60; i++) await new Promise<void>((resolve) => setImmediate(resolve)) })
 /* the session that started last */
 const latest = () => [...store.data.study_sessions].sort((a, b) => a.startedAt - b.startedAt).at(-1)
 /* the run reads the clock, so jump it and let one 250 ms tick redraw, rather than
@@ -172,22 +163,20 @@ describe("the Ready card", () => {
                 { ...normalizeItem({ id: "project", type: "project", title: "Fire Response API", date: "2026-10-20" }), scope: P, assignees: [] }]
                 .map((row) => ({ scope: P, kind: "items" as const, row: { ...row, revision: 1 } })),
         })
-        {
-            cards()
-            const ready = within(region("Ready"))
-            const course = ready.getByRole("combobox", { name: "Course" }) as HTMLSelectElement
-            expect([...course.options].map((o) => o.text)).toContain("Team · Fire Response API")
-            fireEvent.change(course, { target: { value: P + "/project" } })
-            const item = ready.getByRole("combobox", { name: "Item (optional)" }) as HTMLSelectElement
-            /* yours and everyone's, open: not Sam's, not one done */
-            expect([...item.options].map((o) => o.text)).toEqual(["No item", "Task t1", "Task t2"])
-            fireEvent.change(item, { target: { value: P + "/t1" } })
-            await start()
-            await tickFor(10 * MIN)
-            await act(() => focus.stop())
-            await settle()
-            expect(latest()).toMatchObject({ courseId: "project", itemId: "t1", spaceId: "fire00000001", studyMinutes: 10 })
-        }
+        cards()
+        const ready = within(region("Ready"))
+        const course = ready.getByRole("combobox", { name: "Course" }) as HTMLSelectElement
+        expect([...course.options].map((o) => o.text)).toContain("Team · Fire Response API")
+        fireEvent.change(course, { target: { value: P + "/project" } })
+        const item = ready.getByRole("combobox", { name: "Item (optional)" }) as HTMLSelectElement
+        /* yours and everyone's, open: not Sam's, not one done */
+        expect([...item.options].map((o) => o.text)).toEqual(["No item", "Task t1", "Task t2"])
+        fireEvent.change(item, { target: { value: P + "/t1" } })
+        await start()
+        await tickFor(10 * MIN)
+        await act(() => focus.stop())
+        await settle()
+        expect(latest()).toMatchObject({ courseId: "project", itemId: "t1", spaceId: "fire00000001", studyMinutes: 10 })
     })
 
     it("starts on minutes typed a moment before Start, saved as the box lost focus", async () => {
@@ -259,7 +248,7 @@ describe("the flow card", () => {
         cards()
         const box = () => screen.getByRole("spinbutton", { name: "Minutes for step 2" }) as HTMLInputElement
         fireEvent.change(box(), { target: { value: "1" } })
-        expect(fake.profileSaves).not.toHaveBeenCalled()
+        expect(saves).toBe(0)
         fireEvent.change(box(), { target: { value: "12" } })
         fireEvent.keyDown(box(), { key: "Enter" })
         await settle()
@@ -274,7 +263,7 @@ describe("the flow card", () => {
         fireEvent.blur(box())
         await settle()
         expect(box().value).toBe("180")
-        expect(fake.profileSaves).toHaveBeenCalledTimes(2)
+        expect(saves).toBe(2)
     })
 
     it("puts back what is saved when a box is left empty, or on Escape", async () => {
@@ -288,7 +277,7 @@ describe("the flow card", () => {
         expect(box().value).toBe("25")
         fireEvent.blur(box())
         await settle()
-        expect(fake.profileSaves).not.toHaveBeenCalled()
+        expect(saves).toBe(0)
     })
 
     it("adds study and breaks, up to twelve steps, and removes them", async () => {
@@ -384,7 +373,7 @@ describe("the corner dock", () => {
     })
 
     it("turns to the break colours in a break, and has no ring without a goal", async () => {
-        await store.saveProfile({ studyFlow: { steps: [["study", 1], ["break", 5]], rounds: 1 }, studyPrefs: { goal: 0 } as never })
+        await store.saveProfile({ studyFlow: { steps: [["study", 1], ["break", 5]], rounds: 1 }, studyPrefs: { goal: 0, dayMin: 15, rest: [], celebrate: true, alarms: true } })
         both()
         await startAndLeave()
         await tickFor(61_000)
