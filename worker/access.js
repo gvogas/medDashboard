@@ -22,22 +22,58 @@ export function parseScope(scope) {
 /** The scope of a space's rows. */
 export const scopeOf = (kind, spaceId) => `${PREFIX[kind]}:${spaceId}`;
 
-/* Live membership of a live space, plus what the action needs. */
-const guard = (extra) => (spaceId, userId) => ({
-  sql: `EXISTS (SELECT 1 FROM members AS gm JOIN spaces AS gs ON gs.id = gm.space_id
-    WHERE gm.space_id = ? AND gm.user_id = ? AND gm.deleted_at IS NULL AND gs.deleted_at IS NULL${extra})`,
-  binds: [spaceId, userId],
-});
+/* What each action needs beyond a live membership of a live space. */
+const NEEDS = {
+  member: '',   // reading a space: any live member, archived or not
+  writer: ' AND SA.archived = 0',   // a member's own writes (completing a task): an unarchived space
+  editor: " AND SA.archived = 0 AND MA.role IN ('owner', 'editor')",   // shared facts: the owner or an editor
+  owner: " AND SA.archived = 0 AND MA.role = 'owner'",   // the owner's own acts: codes, roles, inviting with another role, handing it on
+  keeper: " AND MA.role = 'owner'",   // the owner's management, archived or not: roles, transfer, removing, archiving
+  nonOwner: " AND MA.role != 'owner'",   // leaving or being removed: a live member who is not the owner, archived or not
+};
+
+/**
+ * The one membership check, as an EXISTS(...) SQL fragment: a live member of a live space,
+ * plus what `need` asks ('member', 'writer', 'editor', 'owner', 'keeper' or 'nonOwner').
+ * `space` and `user` are the bind slots to put in it ('?' by default, '?2' in a statement
+ * that numbers its parameters); `alias` names the members table, so two checks can share a
+ * statement. The caller binds its own slots.
+ */
+export function spaceGuard(need, { space = '?', user = '?', alias = 'gm' } = {}) {
+  const sa = alias + 's';
+  return `EXISTS (SELECT 1 FROM members AS ${alias} JOIN spaces AS ${sa} ON ${sa}.id = ${alias}.space_id
+    WHERE ${alias}.space_id = ${space} AND ${alias}.user_id = ${user} AND ${alias}.deleted_at IS NULL AND ${sa}.deleted_at IS NULL${NEEDS[need].replaceAll('SA', sa).replaceAll('MA', alias)})`;
+}
+const guard = (need) => (spaceId, userId) => ({ sql: spaceGuard(need), binds: [spaceId, userId] });
 /** Reading a space: any live member, archived or not. */
-export const memberGuard = guard('');
+export const memberGuard = guard('member');
 /** A member's own writes (completing a task): any live member of an unarchived space. */
-export const writerGuard = guard(' AND gs.archived = 0');
+export const writerGuard = guard('writer');
 /** Shared facts: the owner or an editor of an unarchived space. */
-export const editorGuard = guard(" AND gs.archived = 0 AND gm.role IN ('owner', 'editor')");
+export const editorGuard = guard('editor');
 /** The owner's own acts on an unarchived space: codes, roles, inviting with another role, handing it on. */
-export const ownerGuard = guard(" AND gs.archived = 0 AND gm.role = 'owner'");
+export const ownerGuard = guard('owner');
 /** The owner's management of the space, archived or not: roles, transfer, removing, archiving (Stage 5 plan, Decision 4). */
-export const keeperGuard = guard(" AND gm.role = 'owner'");
+export const keeperGuard = guard('keeper');
+
+/** The class's one course and the project's 'project' item are made with the space and live as long as it does. */
+export const madeWithSpace = (table, id) => table === 'courses' || id === 'project';
+
+/**
+ * Who may write a shared row (`space` is a roleOf result, `op` 'put' or 'delete'): 'editor' for
+ * the owner or an editor, 'memberTask' for a project member's put of a task. Throws 403
+ * archived for an archived space, and 403 forbidden for a member's other writes, for the
+ * class course or the project item deleted, and for either made new (revision 0).
+ */
+export function sharedWrite(space, table, id, op, revision) {
+  if (space.archived) throw new HttpError(403, { error: 'archived' });
+  if (space.role === 'member') {
+    if (op === 'put' && space.kind === 'project' && table === 'items') return 'memberTask';
+    throw new HttpError(403, { error: 'forbidden' });
+  }
+  if (madeWithSpace(table, id) && (op === 'delete' || revision === 0)) throw new HttpError(403, { error: 'forbidden' });
+  return 'editor';
+}
 
 /** {kind, role, archived} of this person in the space, or null outside it (or if it is deleted). */
 export async function roleOf(db, userId, spaceId) {

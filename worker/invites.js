@@ -5,7 +5,7 @@ import { HttpError } from './http.js';
 import { claimLimit, rateLimited } from './limits.js';
 import { normalizeUsername } from './password.js';
 import { hex } from './auth.js';
-import { assertAllowed, assertOwner, editorGuard, ownerGuard } from './access.js';
+import { assertAllowed, assertOwner, editorGuard, ownerGuard, spaceGuard } from './access.js';
 import { LIVE_MEMBERS, MEMBER_LIMIT, MY_SPACES, NEXT_SPACE_REVISION, SPACE_LIMIT, joinPrefs, spaceSummary, touchSpace } from './spaces.js';
 import { normalizeCode } from '../src/core/shared.ts';
 import { noteStmt } from './activity.js';
@@ -27,7 +27,7 @@ const joinedNote = (db, spaceId, userId, now) => noteStmt(db, { spaceId, actorId
 /* The person's pending invite to the space, marked accepted once they are a live member. */
 const acceptedStmt = (db, spaceId, userId) => db.prepare(`UPDATE invites SET status = 'accepted'
     WHERE space_id = ? AND user_id = ? AND status = 'pending'
-      AND EXISTS (SELECT 1 FROM members WHERE space_id = ? AND user_id = ? AND deleted_at IS NULL)`).bind(spaceId, userId, spaceId, userId);
+      AND ${spaceGuard('member')}`).bind(spaceId, userId, spaceId, userId);
 
 /**
  * Invite someone by username: the owner or an editor, with the space's default role (a
@@ -50,12 +50,12 @@ export async function invite(db, userId, spaceId, { username, role = null }, now
   const g = (other ? ownerGuard : editorGuard)(spaceId, userId), expires = now + INVITE_TTL_MS;
   const saved = await db.prepare(`INSERT INTO invites (space_id, user_id, invited_by, role, status, created_at, expires_at)
       SELECT ?, ?, ?, ?, 'pending', ?, ? WHERE ${g.sql}
-        AND NOT EXISTS (SELECT 1 FROM members WHERE space_id = ? AND user_id = ? AND deleted_at IS NULL)
+        AND NOT ${spaceGuard('member')}
       ON CONFLICT (space_id, user_id) DO UPDATE SET invited_by = excluded.invited_by, role = excluded.role, status = 'pending',
         created_at = excluded.created_at, expires_at = excluded.expires_at
       WHERE invites.status != 'pending' OR invites.invited_by = excluded.invited_by
         OR invites.expires_at <= excluded.created_at OR invites.invited_by IS NULL
-        OR EXISTS (SELECT 1 FROM members WHERE space_id = ? AND user_id = ? AND role = 'owner' AND deleted_at IS NULL)
+        OR ${spaceGuard('keeper')}
       RETURNING user_id`).bind(spaceId, who.id, userId, give, now, expires, ...g.binds, spaceId, who.id, spaceId, userId).first();
   if (!saved) {
     /* since the checks above: lost access, lost the owner's role, a pending invite of someone else's, or they joined */
@@ -74,7 +74,7 @@ export async function revokeInvite(db, userId, spaceId, targetId, now = Date.now
   const g = editorGuard(spaceId, userId);
   const gone = await db.prepare(`DELETE FROM invites WHERE space_id = ? AND user_id = ? AND status != 'accepted' AND ${g.sql}
       AND (invited_by = ? OR invited_by IS NULL OR expires_at <= ?
-        OR EXISTS (SELECT 1 FROM members WHERE space_id = ? AND user_id = ? AND role = 'owner' AND deleted_at IS NULL))
+        OR ${spaceGuard('keeper')})
     RETURNING user_id`).bind(spaceId, targetId, ...g.binds, userId, now, spaceId, userId).first();
   if (gone) return;
   throw new HttpError(404, { error: 'not_found' });

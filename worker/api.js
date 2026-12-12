@@ -11,7 +11,7 @@ import { readSchedule } from './schedule.js';
 import { listParam, cleanTerm, TIMEOUT_MS } from './ai.js';
 import { validateProfile, validateCourse, validateItem, validateQuote, validateStudySession, validateAchievement, validateDeck, validateCard, validateCardState, validateCardReview, validateId, validateSharedCourse, validateSharedItem, validateChanged, DATE } from './validate.js';
 import { getUserForLogin, getProfile, updateProfile, getRow, upsertRow, deleteRow, syncPageV3, V3_KINDS, V4_KINDS, parseCursor, bumpPasswordGen, saveSpotifyTokens, deleteSpotifyTokens, getShared, upsertShared, deleteShared, memberTaskWrite } from './db.js';
-import { parseScope, roleOf, scopeOf } from './access.js';
+import { parseScope, roleOf, scopeOf, sharedWrite } from './access.js';
 import * as spotify from './spotify.js';
 import { feedState, renewFeed, stopFeed, serveFeed } from './calendar.js';
 import { leaderboard, setJoined } from './leaderboard.js';
@@ -98,8 +98,6 @@ async function sharedRoute(request, env, spaceId, table, id) {
   if (!space || (table === 'courses' && space.kind !== 'class')) throw new HttpError(404, { error: 'not_found' });
   return { userId, space, scope: scopeOf(space.kind, spaceId) };
 }
-/* The class's one course and the project's 'project' item are made with the space and live as long as it does. */
-const madeWithSpace = (table, id) => table === 'courses' || id === 'project';
 
 async function readShared({ request, env, params: [spaceId, table, id] }) {
   const { userId, scope } = await sharedRoute(request, env, spaceId, table, id);
@@ -114,20 +112,14 @@ async function putShared({ request, env, params: [spaceId, table, id] }) {
   const fields = table === 'courses' ? validateSharedCourse(body) : validateSharedItem(body, space.kind, id);
   const changed = validateChanged(body, table === 'courses' ? 'courses' : space.kind);
   const revision = revisionOf(request);
-  if (space.archived) throw new HttpError(403, { error: 'archived' });
-  if (space.role === 'member') {
-    if (space.kind !== 'project' || table !== 'items') throw new HttpError(403, { error: 'forbidden' });
-    return json(await memberTaskWrite(env.DB, scope, userId, id, fields, { changed }));
-  }
-  if (revision === 0 && madeWithSpace(table, id)) throw new HttpError(403, { error: 'forbidden' });
+  if (sharedWrite(space, table, id, 'put', revision) === 'memberTask') return json(await memberTaskWrite(env.DB, scope, userId, id, fields, { changed }));
   return json(await upsertShared(env.DB, table, scope, userId, id, fields, { revision, changed }));
 }
 
 async function removeShared({ request, env, params: [spaceId, table, id] }) {
   const { userId, space, scope } = await sharedRoute(request, env, spaceId, table, id);
   const revision = revisionOf(request);
-  if (space.archived) throw new HttpError(403, { error: 'archived' });
-  if (space.role === 'member' || madeWithSpace(table, id)) throw new HttpError(403, { error: 'forbidden' });
+  sharedWrite(space, table, id, 'delete', revision);
   if (!(await deleteShared(env.DB, table, scope, userId, id, Date.now(), revision))) throw new HttpError(404, { error: 'not_found' });
   return new Response(null, { status: 204 });
 }
