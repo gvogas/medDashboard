@@ -10,6 +10,8 @@ const fake = vi.hoisted(() => ({
     sessions: [] as Record<string, unknown>[],
     profileSaves: [] as Record<string, unknown>[],
     failSaves: false,
+    /* while set, a read of the meta store waits for it (it still sees the store as it was asked) */
+    gate: null as Promise<void> | null,
     data: {
         items: [] as unknown[],
         courses: [] as unknown[],
@@ -21,7 +23,11 @@ vi.mock("@/core/store", () => ({
     data: fake.data,
     subscribe: () => () => {},
     meta: {
-        get: async (key: string) => structuredClone(fake.meta.get(key) ?? null),
+        get: async (key: string) => {
+            const value = structuredClone(fake.meta.get(key) ?? null)
+            if (fake.gate) await fake.gate
+            return value
+        },
         set: async (key: string, value: unknown) => { fake.meta.set(key, structuredClone(value)) },
     },
     saveStudySession: async (s: Record<string, unknown>) => {
@@ -348,10 +354,17 @@ describe("a run", () => {
         ui.study = { courseId: "anat", itemId: null }
     })
     afterEach(async () => {
+        fake.gate = null
         focus.reset()
         act(() => notify())
         vi.useRealTimers()
     })
+
+    /* the kept run's read waits until open() */
+    let open = () => {}
+    const holdReads = () => { fake.gate = new Promise<void>((resolve) => { open = () => { fake.gate = null; resolve() } }) }
+    const ends: string[] = []
+    focus.onTick((_state, event) => { if (event === "end") ends.push(event) })
 
     const begin = async (flow: Flow) => {
         fake.data.profile = { id: "me", studyFlow: structuredClone(flow) }
@@ -574,6 +587,81 @@ describe("a run", () => {
         await act(() => focus.togglePause())
         await tickFor(4 * 60_000)
         expect(fake.sessions).toEqual([expect.objectContaining({ studyMinutes: 5 })])
+    })
+
+    describe("while the kept run is read", () => {
+        const FIVE: Flow = { steps: [["study", 5], ["break", 1]], rounds: 1 }
+        /* another tab paused the run at 2 minutes; this tab's clock then runs out, and its natural end reads the kept run */
+        async function naturalEndReading() {
+            await begin(FIVE)
+            await tickFor(2 * MIN)
+            const kept = fake.meta.get("studyRun") as object
+            fake.meta.set("studyRun", { ...kept, pausedAt: Date.now() })
+            holdReads()
+            vi.setSystemTime(Date.now() + 10 * MIN)
+            await tickFor(250)
+        }
+
+        it("keeps the run in place, and a natural end that carries on leaves it paused", async () => {
+            await naturalEndReading()
+            expect(focus.active()).toBe(true)
+            expect(focus.read()).not.toBeNull()
+            await tickFor(1000)                              /* more ticks meanwhile read nothing more and end nothing */
+            expect(focus.active()).toBe(true)
+            open(); await settle()
+            expect(focus.read()).toMatchObject({ paused: true, studyMs: 2 * MIN })
+            expect(fake.sessions).toEqual([])
+        })
+
+        it("still logs a Stop & log that lands during a natural end that carries on, once", async () => {
+            await naturalEndReading()
+            ends.length = 0
+            let stopped: Promise<void> = Promise.resolve()
+            act(() => { stopped = focus.stop() })
+            await settle()
+            open(); await settle(); await act(async () => { await stopped })
+            expect(fake.sessions).toEqual([expect.objectContaining({ studyMinutes: 2 })])
+            expect(focus.active()).toBe(false)
+            expect(fake.meta.get("studyRun")).toBeNull()
+            expect(ends).toEqual(["end"])
+        })
+
+        it("still logs a room member's Stop & log when a poll's adopt swaps the run during the read", async () => {
+            const link = { id: "room00000001", joinedAt: T0, joinedStudyMs: 0, earlierMs: 0 }
+            const clock = { flow: FIVE, startedAt: T0, pausedAt: null, pausedMs: 0, skippedMs: 0, skippedStudyMs: 0 }
+            await act(async () => { await focus.begin(FIVE, "anat", null, { link, clock }) })
+            await tickFor(3 * MIN)
+            holdReads()
+            ends.length = 0
+            let stopped: Promise<void> = Promise.resolve()
+            act(() => { stopped = focus.stop() })
+            await settle()
+            await act(async () => { await focus.adopt({ ...clock }, { ...link }) })
+            open(); await settle(); await act(async () => { await stopped })
+            expect(fake.sessions).toEqual([expect.objectContaining({ id: "r-room00000001", studyMinutes: 3, roomId: "room00000001" })])
+            expect(focus.active()).toBe(false)
+            expect(ends).toEqual(["end"])
+        })
+
+        it("brings nothing back when signed out during the read, even if the read then ends", async () => {
+            await naturalEndReading()
+            focus.reset()
+            open(); await settle()
+            expect(focus.active()).toBe(false)
+            expect(fake.sessions).toEqual([])
+        })
+
+        it("keeps the clock the other tab kept, not this tab's, when the log fails", async () => {
+            await begin(FIVE)
+            await tickFor(2 * MIN)
+            const pausedAt = Date.now()
+            fake.meta.set("studyRun", { ...(fake.meta.get("studyRun") as object), pausedAt })
+            await tickFor(MIN)                               /* this tab's clock is a minute on */
+            fake.failSaves = true
+            try { await act(() => stopRun()) } finally { fake.failSaves = false }
+            expect(focus.read()).toMatchObject({ paused: true, studyMs: 2 * MIN })
+            expect(fake.meta.get("studyRun")).toMatchObject({ pausedAt })
+        })
     })
 
     it("ticks the badge without the store's change signal, so the views are not worked out again each second", async () => {

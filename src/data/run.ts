@@ -181,11 +181,15 @@ async function finish(natural = false) {
     const ended = run
     let basis = ended   /* what a failed log keeps: the run with the clock as kept, once that is read */
     let event: RunEvent | null = "end"   /* null: another end took over while the kept run was read */
+    let owned = false   /* once the kept run is read and this run is still the tab's */
     try {
-        settling = natural
+        if (natural) settling = true
         let settled
-        try { settled = await kept.settle(slot, ended, natural) } finally { settling = false }
-        if (run !== ended) { event = null; return }   /* signed out, or ended by Stop & log, meanwhile */
+        try { settled = await kept.settle(slot, ended, natural) } finally { if (natural) settling = false }
+        /* By id: a room poll's adopt() swaps the run's object, and a Stop & log must still log. Signed out,
+           another begin, or another end that already took the run: this one leaves it alone. */
+        if (run?.id !== ended.id) { event = null; return }
+        owned = true
         if (settled.outcome === "carryOn") {
             /* another tab kept it paused or skipped and its clock as kept is not done: take that clock and carry on (audit T1) */
             run = settled.run
@@ -223,6 +227,7 @@ async function finish(natural = false) {
         }
         if (!ended.pausedAt && timer.read(ended).done) chime("done")
     } catch {
+        if (!owned && run?.id !== ended.id) { event = null; return }   /* signed out while the read was failing */
         event = "tick"
         teardown()
         /* kept paused where it stopped, so it neither loses nor gains minutes before it is logged; kept in memory too, so Stop & log can be tried again */

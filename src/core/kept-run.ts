@@ -1,6 +1,7 @@
-// The kept run: the run a device keeps in its meta store (run.ts), and the rules for changing it. Every tab of the device may act on the run, so no action trusts the tab's
-// own copy: it reloads the kept run, applies to that copy and saves it. A tab that acts on a
-// run another tab has logged, or replaced, brings nothing back. No DOM.
+// The kept run: the run a device keeps in its meta store (run.ts), and the rules for changing
+// it. Every tab of the device may act on the run, so no action trusts the tab's own copy: it
+// reloads the kept run, applies to that copy and saves it. A tab that acts on a run another
+// tab has logged, or replaced, brings nothing back. No DOM.
 
 import * as timer from './timer.ts';
 
