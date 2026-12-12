@@ -1,15 +1,21 @@
-// The item card's checklist (topics for an exam, with Fill topics from lectures) and links,
-// shared by your own item's card and a class item's (whose checklist is yours, in your mark,
-// and whose links are the class's).
+// The parts the item card and the class item card share: the checklist (topics for an exam,
+// with Fill topics from lectures), links, the study plan, the repeat control and the note
+// Fill topics leaves. The checklist is yours in a class item (kept in your mark) and its links
+// are the class's. Each card keeps its own save path; these only show and report.
 
 import { useRef, useState } from "react"
 import { cn } from "@/lib/utils"
 import { httpUrl, isTest, uid } from "@/core/model"
+import { shortDate } from "@/core/dates"
+import { repeatEnds } from "@/core/school"
 import { CHECKLIST_MAX } from "@/core/shared"
-import { flush, linkUrl } from "@/data/item-edit"
+import type { studyPlan } from "@/core/study-plan"
+import { schoolCal } from "@/data/query"
+import { flush, linkUrl, REPEAT_CHOICES, untilLabel, type ItemField } from "@/data/item-edit"
 import { toast } from "@/data/toast"
 import type { ChecklistEntry, Item } from "@/data/types"
-import { Button, Meter, Note, RemoveButton, Section, CONTROL } from "./fields"
+import { Button, DateInput, Meter, Note, Prop, QUIET, RemoveButton, Section, Segmented, Select, CONTROL } from "./fields"
+import { ICONS } from "./prop-icons"
 
 const MAX_LINKS = 20
 
@@ -125,5 +131,59 @@ export function Links({ item, onChange, autoFocus = false }: { item: Item; onCha
                 </div>
             )}
         </Section>
+    )
+}
+
+/** What Fill topics from lectures says it did: `added` lectures put in, `left` that did not fit, `label` the item's type in lower case. */
+export function fillMessage(r: { added: number; left: number }, label: string): string {
+    return r.added
+        ? "Added " + r.added + " lecture" + (r.added === 1 ? "" : "s") + "." + (r.left ? " " + r.left + " more did not fit under the " + CHECKLIST_MAX + "-step limit." : "")
+        : r.left ? "The list is full: " + CHECKLIST_MAX + " steps is the most an item can hold." : "Every lecture before this " + label + " is already listed."
+}
+
+/** An exam's study plan: the open topics spread over the days left, or the note that no day is left. Nothing when `plan` is null. */
+export function StudyPlan({ plan }: { plan: ReturnType<typeof studyPlan> | null }) {
+    return (
+        <>
+            {plan && plan.days.length > 0 && (
+                <Section title="Study plan" note={plan.days.length + " day" + (plan.days.length === 1 ? "" : "s") + " to go"}>
+                    <ol className="flex flex-col gap-1 text-[13px]">
+                        {plan.days.map((d) => (
+                            <li key={d.date} className="flex gap-2">
+                                <span className="w-24 flex-none text-ink-2">{shortDate(d.date)}</span>
+                                <span>{d.topics.join("; ")}</span>
+                            </li>
+                        ))}
+                    </ol>
+                </Section>
+            )}
+            {plan && plan.noStudyDays && (
+                <p className="text-[13px] text-ink-2">No study day is left before this exam. The open topics need today.</p>
+            )}
+        </>
+    )
+}
+
+/** The Repeat row: once or weekly, and for a weekly item the term end it runs until. `f` is the card's id prefix; `set` saves the edit the card's own way. */
+export function RepeatProp({ item, f, set }: { item: Item; f: string; set: (field: ItemField, value: unknown) => void }) {
+    const ends = repeatEnds(schoolCal(), item.date)
+    return (
+        <Prop icon={ICONS.repeat} label="Repeat" top>
+            <div className="flex flex-col items-start gap-2">
+                <Segmented label="Repeat" value={item.recur === "weekly" ? "weekly" : "once"} options={REPEAT_CHOICES} onChange={(v) => set("recur", v === "weekly")} />
+                {item.recur === "weekly" && (
+                    <span className="flex items-center gap-1.5 text-[13px] text-ink-2">
+                        <label htmlFor={f + "until"}>Until</label>
+                        {ends.length
+                            ? <Select id={f + "until"} className={cn(QUIET, "w-auto")} value={item.recurUntil ?? ""} onChange={(e) => set("recurUntil", e.target.value)}>
+                                {ends.map((x) => <option key={x.end} value={x.end}>{untilLabel(x)}</option>)}
+                                {item.recurUntil && !ends.some((x) => x.end === item.recurUntil) && <option value={item.recurUntil}>{shortDate(item.recurUntil)}</option>}
+                                <option value="">no end</option>
+                            </Select>
+                            : <DateInput id={f + "until"} className={cn(QUIET, "w-auto")} value={item.recurUntil ?? ""} onChange={(e) => set("recurUntil", e.target.value)} />}
+                    </span>
+                )}
+            </div>
+        </Prop>
     )
 }

@@ -12,7 +12,6 @@ import { shortDate, today, DOW } from "@/core/dates"
 import { GRADABLE, shareOf } from "@/core/grades"
 import { fillTopics, prepLabel, prepPace } from "@/core/prep"
 import { studyPlan } from "@/core/study-plan"
-import { repeatEnds } from "@/core/school"
 import * as store from "@/core/store"
 import { schoolCal, termStart } from "@/data/query"
 import { duration } from "@/lib/time"
@@ -20,7 +19,7 @@ import { useItems, useMarks, useProfile, useRemovedItems, useSharedCourses, useS
 import { useUi } from "@/data/ui"
 import { closeSheet } from "@/data/overlay"
 import { openGenerate, prepStart } from "@/data/cards"
-import { busyDays, countdown, deriveEdit, REPEAT_CHOICES, REPEATS, untilLabel, type ItemField } from "@/data/item-edit"
+import { busyDays, countdown, deriveEdit, REPEATS, type ItemField } from "@/data/item-edit"
 import { courseByKey } from "@/data/effective"
 import { keyedItems, keyedSessions, splitKey } from "@/data/refs"
 import { studiedFor } from "@/data/study"
@@ -30,15 +29,14 @@ import { StatusChip } from "@/components/views/bits"
 import { SharedGlyph } from "@/components/shared-glyph"
 import { MaintenanceBar } from "@/components/maintenance"
 import type { Course, Item, Mark } from "@/data/types"
-import { Button, Chips, DateInput, KeptNumberInput, Note, Prop, Props, QUIET, Section, Segmented, Select, SheetBody, SheetFoot, SheetHead, TextArea, TextInput, TitleArea } from "./fields"
+import { Button, Chips, KeptNumberInput, Note, Prop, Props, QUIET, Section, Segmented, SheetBody, SheetFoot, SheetHead, TextArea, TextInput, TitleArea } from "./fields"
 import { ClassesGate, useFlushOnClose } from "./gate"
 import { TimeField } from "./time-field"
 import { DatePicker } from "./date-picker"
 import { ICONS } from "./prop-icons"
-import { Checklist, Links } from "./item-parts"
+import { Checklist, fillMessage, Links, RepeatProp, StudyPlan } from "./item-parts"
 import { RemovedCard } from "./removed"
 import { WeightProp } from "./grade-setup"
-import { CHECKLIST_MAX } from "@/core/shared"
 
 const TITLE = "font-serif text-[30px] leading-[1.15] font-[500] tracking-[-.015em]"
 const KEY = "text-muted-foreground"
@@ -109,9 +107,7 @@ function ClassItemCard({ itemKey, bar }: { itemKey: string; bar: boolean }) {
         if (!course) return
         const r = fillTopics({ ...view, id: itemKey, courseId: courseKey }, course, keyedItems(items), termStart(), schoolCal())
         if (r.added) void editMark(itemKey, { checklist: r.checklist })
-        setFillNote(r.added
-            ? "Added " + r.added + " lecture" + (r.added === 1 ? "" : "s") + "." + (r.left ? " " + r.left + " more did not fit under the " + CHECKLIST_MAX + "-step limit." : "")
-            : r.left ? "The list is full: " + CHECKLIST_MAX + " steps is the most an item can hold." : "Every lecture before this " + m.label.toLowerCase() + " is already listed.")
+        setFillNote(fillMessage(r, m.label.toLowerCase()))
     }
 
     return (
@@ -179,21 +175,7 @@ function ClassItemCard({ itemKey, bar }: { itemKey: string; bar: boolean }) {
                     <Checklist item={view} fill={test && lectures ? fill : null} fillNote={fillNote} onLeave={() => void flushTyping()}
                         onChange={(list, typing) => { if (typing) typeMark(itemKey, { checklist: list }); else void editMark(itemKey, { checklist: list }) }} />
 
-                    {plan && plan.days.length > 0 && (
-                        <Section title="Study plan" note={plan.days.length + " day" + (plan.days.length === 1 ? "" : "s") + " to go"}>
-                            <ol className="flex flex-col gap-1 text-[13px]">
-                                {plan.days.map((d) => (
-                                    <li key={d.date} className="flex gap-2">
-                                        <span className="w-24 flex-none text-ink-2">{shortDate(d.date)}</span>
-                                        <span>{d.topics.join("; ")}</span>
-                                    </li>
-                                ))}
-                            </ol>
-                        </Section>
-                    )}
-                    {plan && plan.noStudyDays && (
-                        <p className="text-[13px] text-ink-2">No study day is left before this exam. The open topics need today.</p>
-                    )}
+                    <StudyPlan plan={plan} />
                     <TextArea aria-label="My notes" value={view.notes} maxLength={5000} placeholder="Only you see these."
                         onChange={(e) => typeMark(itemKey, { notes: e.target.value })} onBlur={() => void flushTyping()} />
                     {asking === "hide" ? (
@@ -227,7 +209,6 @@ function ClassItemCard({ itemKey, bar }: { itemKey: string; bar: boolean }) {
 /* The class's facts, for its owner and editors: each change saves for everyone. */
 function ClassFields({ itemKey, it, f, bg, items, course, siblings }: { itemKey: string; it: Item; f: string; bg: string; items: Item[]; course: Course | null; siblings: Item[] }) {
     const cal = schoolCal()
-    const ends = repeatEnds(cal, it.date)
     const types = typeList(bg, items).filter((t) => !t.custom && (t.id === it.type || !t.hidden))
     const set = (field: ItemField, value: unknown) => void editRow(itemKey, deriveEdit(it, field, value, () => course, cal))
     return (
@@ -251,25 +232,7 @@ function ClassFields({ itemKey, it, f, bg, items, course, siblings }: { itemKey:
                 {GRADABLE.includes(baseOf(it.type)) && (
                     <WeightProp item={it} course={course} items={siblings} kept onWeight={(v) => set("weight", v)} onCategory={(cat) => set("category", cat)} />
                 )}
-                {REPEATS.includes(it.type) && (
-                    <Prop icon={ICONS.repeat} label="Repeat" top>
-                        <div className="flex flex-col items-start gap-2">
-                            <Segmented label="Repeat" value={it.recur === "weekly" ? "weekly" : "once"} options={REPEAT_CHOICES} onChange={(v) => set("recur", v === "weekly")} />
-                            {it.recur === "weekly" && (
-                                <span className="flex items-center gap-1.5 text-[13px] text-ink-2">
-                                    <label htmlFor={f + "until"}>Until</label>
-                                    {ends.length
-                                        ? <Select id={f + "until"} className={cn(QUIET, "w-auto")} value={it.recurUntil ?? ""} onChange={(e) => set("recurUntil", e.target.value)}>
-                                            {ends.map((x) => <option key={x.end} value={x.end}>{untilLabel(x)}</option>)}
-                                            {it.recurUntil && !ends.some((x) => x.end === it.recurUntil) && <option value={it.recurUntil}>{shortDate(it.recurUntil)}</option>}
-                                            <option value="">no end</option>
-                                        </Select>
-                                        : <DateInput id={f + "until"} className={cn(QUIET, "w-auto")} value={it.recurUntil ?? ""} onChange={(e) => set("recurUntil", e.target.value)} />}
-                                </span>
-                            )}
-                        </div>
-                    </Prop>
-                )}
+                {REPEATS.includes(it.type) && <RepeatProp item={it} f={f} set={set} />}
             </Props>
             <TextArea aria-label="Class notes" value={it.notes} maxLength={5000} placeholder="What everyone should know: groups, format, what is allowed."
                 onChange={(e) => typeRow(itemKey, { notes: e.target.value })} onBlur={() => void flushTyping()} />
