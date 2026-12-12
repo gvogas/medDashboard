@@ -123,7 +123,10 @@ src/core/           framework-free logic: IndexedDB (db.ts), store, sync, api cl
                     model/normalizers, dates, grades, school calendar, history, timer,
                     achievements, importers (ics, csv, plan), PDF text extraction and
                     timetable grids (pdftext.ts, timetable-grid.ts), Up next (next.ts),
-                    crunch marks (workload.ts), the term recap (recap.ts)
+                    crunch marks (workload.ts), the term recap (recap.ts), record kinds
+                    (kinds.ts: one description per kind that store, sync, api and backup
+                    read), the kept run (kept-run.ts: every run action reloads the run kept
+                    in IndexedDB and applies to that copy)
 src/data/           state + hooks + controllers on top of core: views selectors, ui state,
                     session, themes, study timer, Spotify engine, item/course edits, keyboard,
                     the inbox (inbox.ts: the unread count, the list kept offline, what each
@@ -156,7 +159,8 @@ view shows and can be tested on their own.
 | `auth.js`, `password.js`, `throttle.js` | Signed session cookie (`rounds_session`), PBKDF2-SHA256 passwords, login lockouts. |
 | `http.js` | Small HTTP helpers shared by every handler (`json`, body reading, `HttpError`, revisions). |
 | `db.js`, `validate.js` | Row reads and writes by scope, revisions, the sync feed (v2 and v3), input validation. |
-| `access.js` | Who may do what in a shared space. Each guard is a SQL fragment run inside the statement that reads or writes. |
+| `access.js` | Who may do what in a shared space. `spaceGuard` renders the one membership check (member, writer, editor, owner, keeper, non-owner) with any bind slots, run inside the statement that reads or writes; `sharedWrite` is the rule for writing shared rows. |
+| `ledger.js` | The Buddy ledger: source keys, `owed` (everything the ledger owes, as one pure function) and every `buddy_ledger` write. |
 | `spaces.js` | Spaces: limits, Worker-made ids, the space revision, making a class, its details, its copy of the owner's school calendar, roles and transfer. |
 | `classes.js` | The class routes: making a class, members, invites, join codes, absorb, leaving and removal; a project's making, link and deletion go through them to `projects.js`. |
 | `projects.js` | Team projects (spec §10), open to everyone: making one, linking it to a class item, leaving or removal (no copy: off every task's assignees), deleting it, the 200-task limit. |
