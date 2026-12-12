@@ -225,6 +225,14 @@ describe('readSchedule, a screenshot', () => {
     expect(out.courses).toHaveLength(2);
   });
 
+  it('hands each call\'s tokens to the AI allowance\'s tally, priced as the vision model', async () => {
+    const ai = fakeAi(REPLY);
+    const run = ai.run; ai.run = async (...a) => ({ ...await run(...a), usage: { prompt_tokens: 900, completion_tokens: 300 } });
+    const added = [];
+    await readSchedule(ai, { bytes: jpeg, type: 'image/jpeg', today: '2026-09-01', usage: { add: (model, u) => added.push([model, u.prompt_tokens]) } });
+    expect(added).toEqual([[VISION_MODEL, 900]]);
+  });
+
   it('reads an answer that came back as JSON text too', async () => {
     const out = await readSchedule(fakeAi(JSON.stringify(REPLY)), { bytes: jpeg, type: 'image/png', today: '2026-09-01' });
     expect(out.courses[0].code).toBe('CHEM271');

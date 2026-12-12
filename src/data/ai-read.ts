@@ -55,6 +55,8 @@ const AI_ERRORS: Record<string, string> = {
     outline_quota: "The free AI allowance is used up for today. Try again tomorrow.",
     too_large: "That file is over 5 MB.",
     ai_timeout: "The AI took too long to answer. Try again in a minute.",
+    /* the day's neuron ceiling, shared with Generate here (worker/allowance.js) */
+    ai_busy: "AI reading is busy for today. Try again tomorrow, or add it by hand.",
     image_unsupported: "That is a picture. Pictures and scans cannot be read. For an outline or calendar, export a text PDF or Word file and try again. A timetable screenshot goes under Class schedule.",
     /* the admins switched Import with AI off (worker/maintenance.js): their words */
     get maintenance() { return maintenanceMessage() },

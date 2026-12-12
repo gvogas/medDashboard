@@ -168,6 +168,7 @@ view shows and can be tested on their own.
 | `push.js` | The morning digest: VAPID signing, `push_subscriptions`, the push and digest routes, and the hourly `sendDigests`. |
 | `maintenance.js` | Maintenance mode: stored in `app_meta`, sent with `GET /api/me`, enforced (503) for AI reads and shared classes. |
 | `limits.js` | Per-user request rate limits. |
+| `allowance.js` | The AI allowance: every Workers AI call opens a ticket here (claim a use, tally neurons, settle or give back), against the day's neuron ceiling. |
 | `ai.js`, `outline.js`, `school.js`, `schedule.js` | Workers AI reads. They return JSON and **never save**; the browser previews and saves. |
 | `calendar.js` | The private ICS feed (HMAC token): your courses and items, and your classes' with your layer, and your team projects' due dates and tasks (`feedRows`, `PROJECT_ROWS`). |
 | `leaderboard.js` | Opt-in study leaderboard. |
