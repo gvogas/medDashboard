@@ -109,6 +109,13 @@ describe("a class item, for an editor", () => {
         expect(end.getAttribute("aria-invalid")).toBe("true")
         await new Promise((r) => setTimeout(r, 50))
         expect(fake.store.saveShared).not.toHaveBeenCalled()
+        /* an end equal to the start is refused too */
+        fireEvent.focus(end)
+        fireEvent.change(end, { target: { value: "10:00" } })
+        fireEvent.blur(end)
+        expect(screen.getByText("Ends before it starts")).toBeTruthy()
+        await new Promise((r) => setTimeout(r, 50))
+        expect(fake.store.saveShared).not.toHaveBeenCalled()
         /* a later end is taken, and the warning goes */
         fireEvent.focus(end)
         fireEvent.change(end, { target: { value: "12:00" } })
