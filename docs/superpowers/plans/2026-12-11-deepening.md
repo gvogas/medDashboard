@@ -338,6 +338,26 @@
 - [ ] **Step 1:** After Parts 1–5 merge, re-read `src/components/sheet/item-sheet.tsx`, `class-item-sheet.tsx`, `item-parts.tsx`, `src/data/item-edit.ts` and `src/data/marks.ts`. Count the logic still duplicated, and list the bugs fixed in only one sheet since 2026-11-01 (`git log -p` on both).
 - [ ] **Step 2:** Bring George a short note: what an item-view module would hold, and its expected size. Ask go/no-go. If go, write Part 6's tasks in this plan before starting. If no-go and the reason should last, offer an ADR.
 
+**Outcome (George, 2026-12-12):** no item-view module (`docs/adr/0001-no-item-view-module.md`). The sheets share about 35 lines of logic; the rest differs in drafts, marks, roles and stores. Instead, Task 6.2.
+
+### Task 6.2: Shared sheet parts, and the class sheet refuses an end before the start (branch `deepen-6-item-parts`, from `dev`)
+
+**Files:**
+- Modify: `src/components/sheet/item-parts.tsx`. Add `StudyPlan`, `RepeatProp` and a fill-topics note helper.
+- Modify: `src/components/sheet/item-sheet.tsx`. The study-plan block (about L288-302), the repeat control (about L219-237) and the fill-topics note (about L277-283) use them.
+- Modify: `src/components/sheet/class-item-sheet.tsx`. Same: the study plan (about L182-196), the repeat control (about L254-272) and the fill-topics note (about L108-115). Also the end-time field (about L244).
+- Test: the sheets' existing tests, plus one new class-sheet test.
+
+**Interfaces (Produces):**
+- `<StudyPlan plan={…} />`: renders the block both sheets render today, unchanged.
+- `<RepeatProp …/>`: the repeat Segmented plus the Until select or DateInput, unchanged. Each sheet passes its own `set`.
+- A fill-topics helper that returns the same three messages from the same inputs. Each sheet keeps its own save call (`editNow` or `editMark`).
+
+- [ ] **Step 1:** Write a failing class-sheet test: "an end time not after the start is refused and says Ends before it starts". Copy the personal sheet's test of the same rule if there is one.
+- [ ] **Step 2:** Move the three pieces into `item-parts.tsx` with no change in what renders or saves. The existing sheet tests must pass unchanged.
+- [ ] **Step 3:** Port the personal sheet's end-time rule to the class sheet: refuse, don't rewrite; show the same status text. Do this in its own commit: "Class item sheet: an end time before the start is refused, as in the personal sheet".
+- [ ] **Step 4:** `npm run check`. Commit the refactor as "Item sheets: the study plan, repeat control and fill-topics note are shared parts". Open a PR into `dev`.
+
 ---
 
 ## End
