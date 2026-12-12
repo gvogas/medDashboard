@@ -1,6 +1,7 @@
 // A study run on this device: starts, pauses, skips, stops, and logs its study time.
-// The run record lives in IndexedDB's meta store, so a reload picks it up; only the
-// finished session syncs. study-timer.ts draws from read() and listens with onTick().
+// The run is kept in IndexedDB's meta store (the kept run, core/kept-run.ts), so a reload picks
+// it up; every action reloads that copy and saves to it. Only the finished session syncs.
+// study-timer.ts draws from read() and listens with onTick().
 // A run in a study room (room.ts) carries `room`: its clock is the room's, which adopt()
 // replaces on each poll, and it logs as the session 'r-' + the room id.
 
@@ -86,7 +87,7 @@ export function prime() {
     fullscreen(true)
 }
 
-const { clockOf } = kept
+const { clockOf } = kept   /* the clock fields only */
 
 /** Begin a run, after prime() in the Start click; in a room, on the room's clock. */
 export async function begin(flow: Flow, courseId: string, itemId: string | null, room?: { link: RoomLink; clock: timer.Run }) {
@@ -123,6 +124,12 @@ async function apply(action: RunAction): Promise<boolean> {
         teardown()
         emit("end")
         return false
+    }
+    if (run !== mine && run.room && result.outcome === "running") {
+        /* a room poll's adopt() brought in the room's clock while the kept run was read: that clock stays, and only the pick is taken */
+        run = { ...run, courseId: result.run.courseId, itemId: result.run.itemId }
+        await save()
+        return true
     }
     run = result.run
     if (result.outcome === "replaced") {
@@ -201,7 +208,7 @@ async function finish(natural = false) {
         run = null
         if (settled.outcome === "log") basis = settled.run
         teardown()
-        // Another tab of this device may have logged this run already.
+        /* "gone" logs nothing: another tab of this device has logged this run already */
         if (settled.outcome === "log") {
             /* a solo run's clock as kept: another tab of this device may have paused or skipped it since this one read it */
             const clock = settled.run

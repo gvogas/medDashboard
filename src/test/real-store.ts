@@ -3,11 +3,12 @@
 // database), so no test sees another's rows, and closes it after.
 import "fake-indexeddb/auto"
 import { act } from "@testing-library/react"
+import type { vi } from "vitest"
 import * as store from "@/core/store"
 import type { ServerProfile } from "@/core/store"
 
 /* fake-indexeddb runs its reads and writes on setImmediate, looked up as each is scheduled. Counting the ones
-   outstanding lets settle() wait for the store to go quiet. */
+   outstanding lets storeIdle() wait for the store to go quiet. */
 const realImmediate = globalThis.setImmediate
 let outstanding = 0
 globalThis.setImmediate = ((fn: (...args: unknown[]) => void, ...args: unknown[]) => {
@@ -16,10 +17,12 @@ globalThis.setImmediate = ((fn: (...args: unknown[]) => void, ...args: unknown[]
 }) as typeof setImmediate
 
 /** What fake timers should fake: not setImmediate, which the store stand-in needs real. */
-export const FAKE_TIMERS = { toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] as ("setTimeout" | "clearTimeout" | "setInterval" | "clearInterval" | "Date")[] }
+export const FAKE_TIMERS: NonNullable<Parameters<typeof vi.useFakeTimers>[0]> = {
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance", "requestAnimationFrame", "cancelAnimationFrame", "requestIdleCallback", "cancelIdleCallback"],
+}
 
 /** Waits until the store has no read or write left to run (quiet for two turns), inside act so the redraws after it land. */
-export const settle = () => act(async () => {
+export const storeIdle = () => act(async () => {
     let quiet = 0
     for (let turns = 0; turns < 5000 && quiet < 2; turns++) {
         await new Promise<void>((resolve) => realImmediate(resolve))

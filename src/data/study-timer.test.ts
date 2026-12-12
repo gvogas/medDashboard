@@ -22,7 +22,7 @@ vi.mock("@/core/store", async (orig) => {
         },
     }
 })
-import { closeRealStore, FAKE_TIMERS, openRealStore, settle } from "@/test/real-store"
+import { closeRealStore, FAKE_TIMERS, openRealStore, storeIdle } from "@/test/real-store"
 import * as focus from "@/data/run"
 import { getStudyBadge, notify, subscribe } from "@/bridge"
 import {
@@ -30,7 +30,7 @@ import {
     joinRoomRun, JOIN_ENDS_FIRST, stopRun, stripSegments, tickTitle, timeText, todaySoFar, toggleMusic, togglePause, useFlow, useRun, type Run,
 } from "./study-timer"
 import { ui } from "./ui"
-import { currentToast, hideToast, runToastAction } from "./toast"
+import { currentToast, hideToast, runToastAction, undoToasts } from "./toast"
 import type { Course, Flow, Item, StudySession } from "./types"
 
 /* every redraw goes through the bridge */
@@ -316,9 +316,9 @@ describe("editing the flow", () => {
         await applyPreset(0)
         hideToast()
         await applyPreset(1)
-        expect(currentToast()).toBeNull()                /* a preset replacing a preset offers no Undo */
+        expect(undoToasts()).toEqual([])                  /* a preset replacing a preset offers no Undo */
         runToastAction()
-        await settle()
+        await storeIdle()
         expect(flow()).toEqual({ steps: [["study", 50], ["break", 10]], rounds: 3 })
     })
 
@@ -374,7 +374,7 @@ describe("a run", () => {
         await act(async () => { ok = await startRun() })
         return ok
     }
-    const tickFor = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }); await settle() }
+    const tickFor = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }); await storeIdle() }
     /* hours at once: the clock moves on, then one tick reads it (as after a throttled tab) */
     const jump = async (ms: number) => { vi.setSystemTime(Date.now() + ms - 250); await tickFor(250) }
 
@@ -511,7 +511,7 @@ describe("a run", () => {
         /* hidden: the page's timers never ran */
         vi.setSystemTime(T0 + 3 * 60 * MIN)
         document.dispatchEvent(new Event("visibilitychange"))
-        await settle()
+        await storeIdle()
         expect(result.current).toBeNull()
         expect(sessions()).toEqual([expect.objectContaining({ studyMinutes: 25, roundsDone: 1 })])
     })
@@ -523,7 +523,7 @@ describe("a run", () => {
         await tickFor(59_000)
         expect(result.current).toMatchObject({ leftMs: 1000, done: false })
         await tickFor(1500)
-        await settle()
+        await storeIdle()
         expect(result.current).toBeNull()
         expect(sessions()).toEqual([expect.objectContaining({ studyMinutes: 1, roundsDone: 1 })])
     })
@@ -534,7 +534,7 @@ describe("a run", () => {
         await jump(735 * MIN)
         expect(result.current).toMatchObject({ round: 7, index: 1, kind: "break", roundsDone: 6, studyMs: 370 * MIN })
         await jump(705 * MIN)
-        await settle()
+        await storeIdle()
         expect(result.current).toBeNull()
         expect(sessions()).toEqual([expect.objectContaining({ studyMinutes: 720, roundsDone: 12 })])
     })
@@ -558,7 +558,7 @@ describe("a run", () => {
         })
         const { result } = renderHook(() => useRun())
         await act(() => focus.load())
-        await settle()
+        await storeIdle()
         expect(result.current).toBeNull()
         expect(sessions()).toEqual([expect.objectContaining({ id: "r2", studyMinutes: 100, roundsDone: 4 })])
     })
@@ -611,7 +611,7 @@ describe("a run", () => {
             await tickFor(1000)                              /* more ticks meanwhile read nothing more and end nothing */
             expect(reads).toBe(during)
             expect(focus.active()).toBe(true)
-            open(); await settle()
+            open(); await storeIdle()
             expect(focus.read()).toMatchObject({ paused: true, studyMs: 2 * MIN })
             expect(sessions()).toEqual([])
         })
@@ -621,8 +621,8 @@ describe("a run", () => {
             ends.length = 0
             let stopped: Promise<void> = Promise.resolve()
             act(() => { stopped = focus.stop() })
-            await settle()
-            open(); await settle(); await act(async () => { await stopped })
+            await storeIdle()
+            open(); await storeIdle(); await act(async () => { await stopped })
             expect(sessions()).toEqual([expect.objectContaining({ studyMinutes: 2 })])
             expect(focus.active()).toBe(false)
             expect(await keptRun()).toBeNull()
@@ -638,18 +638,33 @@ describe("a run", () => {
             ends.length = 0
             let stopped: Promise<void> = Promise.resolve()
             act(() => { stopped = focus.stop() })
-            await settle()
+            await storeIdle()
             await act(async () => { await focus.adopt({ ...clock }, { ...link }) })
-            open(); await settle(); await act(async () => { await stopped })
+            open(); await storeIdle(); await act(async () => { await stopped })
             expect(sessions()).toEqual([expect.objectContaining({ id: "r-room00000001", studyMinutes: 3, roomId: "room00000001" })])
             expect(focus.active()).toBe(false)
             expect(ends).toEqual(["end"])
         })
 
+        it("keeps a pause a poll's adopt brought in while a room pick reads the kept run", async () => {
+            const link = { id: "room00000001", joinedAt: T0, joinedStudyMs: 0, earlierMs: 0 }
+            const clock = { flow: FIVE, startedAt: T0, pausedAt: null, pausedMs: 0, skippedMs: 0, skippedStudyMs: 0 }
+            await act(async () => { await focus.begin(FIVE, "anat", null, { link, clock }) })
+            await tickFor(MIN)
+            holdReads()
+            let picked: Promise<void> = Promise.resolve()
+            act(() => { picked = focus.setPick("bio", null) })
+            await storeIdle()
+            await act(async () => { await focus.adopt({ ...clock, pausedAt: Date.now() }, { ...link }) })
+            open(); await storeIdle(); await act(async () => { await picked })
+            expect(focus.read()).toMatchObject({ paused: true, courseId: "bio" })
+            expect(await keptRun()).toMatchObject({ pausedAt: expect.any(Number), courseId: "bio" })
+        })
+
         it("brings nothing back when signed out during the read, even if the read then ends", async () => {
             await naturalEndReading()
             focus.reset()
-            open(); await settle()
+            open(); await storeIdle()
             expect(focus.active()).toBe(false)
             expect(sessions()).toEqual([])
         })
@@ -659,7 +674,7 @@ describe("a run", () => {
             hideToast()
             focus.reset()
             rejectReads = true
-            open(); await settle()
+            open(); await storeIdle()
             expect(focus.active()).toBe(false)
             expect(currentToast()).toBeNull()
             expect(sessions()).toEqual([])

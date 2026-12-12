@@ -17,7 +17,7 @@ vi.mock("@/core/api", async (importOriginal) => ({
     spotifyRetryAt: () => 0,
 }))
 
-import { closeRealStore, FAKE_TIMERS, openRealStore, settle } from "@/test/real-store"
+import { closeRealStore, FAKE_TIMERS, openRealStore, storeIdle } from "@/test/real-store"
 import * as focus from "@/data/run"
 import { onKeydown } from "@/data/keyboard"
 import { getStudyBadge, notify } from "@/bridge"
@@ -96,7 +96,7 @@ async function begin(flow: Flow = CLASSIC) {
     await store.saveProfile({ studyFlow: structuredClone(flow) })
     page()
     fireEvent.click(screen.getByRole("button", { name: "Start focus" }))
-    await settle()
+    await storeIdle()
 }
 
 describe("starting", () => {
@@ -155,14 +155,14 @@ describe("the run on the focus screen", () => {
     it("pauses and resumes, and the finish moves on while paused", async () => {
         await begin()
         fireEvent.click(stage().getByRole("button", { name: "Pause timer" }))
-        await settle()
+        await storeIdle()
         expect(focus.read()!.paused).toBe(true)
         expect(stage().getByText("On shift · round 1 of 4 · paused")).toBeTruthy()
         await tickFor(7 * MIN)
         expect(stage().getByRole("timer").textContent).toContain("25 minutes 0 seconds left")
         expect(nextText()).toBe("Next · Break 5 min · done at 16:07")
         fireEvent.click(stage().getByRole("button", { name: "Resume timer" }))
-        await settle()
+        await storeIdle()
         expect(focus.read()!.paused).toBe(false)
         await tickFor(MIN)
         expect(nextText()).toBe("Next · Break 5 min · done at 16:07")
@@ -172,7 +172,7 @@ describe("the run on the focus screen", () => {
         await begin()
         await tickFor(10 * MIN)
         fireEvent.click(stage().getByRole("button", { name: "Skip" }))
-        await settle()
+        await storeIdle()
         expect(focus.read()).toMatchObject({ kind: "break", index: 1, studyMs: 10 * MIN })
         expect(screenEl()!.dataset.phase).toBe("break")
         expect(stage().getByText("Break · round 1 of 4")).toBeTruthy()
@@ -189,7 +189,7 @@ describe("the run on the focus screen", () => {
         await begin()
         await tickFor(12 * MIN + 30_000)
         fireEvent.click(stage().getByRole("button", { name: "Stop & log" }))
-        await settle()
+        await storeIdle()
         expect(focus.active()).toBe(false)
         expect(latest()).toMatchObject({ courseId: "anat", itemId: "e1", studyMinutes: 12, startedAt: T0 })
         expect(ui).toMatchObject({ focus: false, view: "study" })
@@ -203,7 +203,7 @@ describe("the run on the focus screen", () => {
         act(() => leaveFocus())
         expect(ui.view).toBe("week")
         await tickFor(61_000)
-        await settle()
+        await storeIdle()
         expect(latest()).toMatchObject({ studyMinutes: 1, roundsDone: 1 })
         expect(ui).toMatchObject({ focus: false, view: "study" })
         expect(dock()).toBeNull()
@@ -217,7 +217,7 @@ describe("the run on the focus screen", () => {
         expect(document.title).toBe("23:30 · On shift")
         expect(getStudyBadge()).toBe("23:30")
         fireEvent.click(stage().getByRole("button", { name: "Stop & log" }))
-        await settle()
+        await storeIdle()
         expect(document.title).toBe("Term")
         expect(getStudyBadge()).toBeNull()
     })
@@ -342,10 +342,10 @@ describe("keys", () => {
     it("Space pauses and resumes", async () => {
         await begin()
         expect(key(" ")).toBe(true)
-        await settle()
+        await storeIdle()
         expect(focus.read()!.paused).toBe(true)
         key(" ")
-        await settle()
+        await storeIdle()
         expect(focus.read()!.paused).toBe(false)
     })
 
@@ -362,7 +362,7 @@ describe("keys", () => {
         act(() => openKeys())
         expect(key(" ")).toBe(false)
         act(() => closeKeys())
-        await settle()
+        await storeIdle()
         expect(focus.read()!.paused).toBe(false)
     })
 
