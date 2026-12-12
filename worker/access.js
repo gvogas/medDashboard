@@ -22,14 +22,14 @@ export function parseScope(scope) {
 /** The scope of a space's rows. */
 export const scopeOf = (kind, spaceId) => `${PREFIX[kind]}:${spaceId}`;
 
-/* What each action needs beyond a live membership of a live space. */
+/* What each action needs beyond a live membership of a live space: (members alias, spaces alias) → SQL. */
 const NEEDS = {
-  member: '',   // reading a space: any live member, archived or not
-  writer: ' AND SA.archived = 0',   // a member's own writes (completing a task): an unarchived space
-  editor: " AND SA.archived = 0 AND MA.role IN ('owner', 'editor')",   // shared facts: the owner or an editor
-  owner: " AND SA.archived = 0 AND MA.role = 'owner'",   // the owner's own acts: codes, roles, inviting with another role, handing it on
-  keeper: " AND MA.role = 'owner'",   // the owner's management, archived or not: roles, transfer, removing, archiving
-  nonOwner: " AND MA.role != 'owner'",   // leaving or being removed: a live member who is not the owner, archived or not
+  member: () => '',   // reading a space: any live member, archived or not
+  writer: (m, sp) => ` AND ${sp}.archived = 0`,   // a member's own writes (completing a task): an unarchived space
+  editor: (m, sp) => ` AND ${sp}.archived = 0 AND ${m}.role IN ('owner', 'editor')`,   // shared facts: the owner or an editor
+  owner: (m, sp) => ` AND ${sp}.archived = 0 AND ${m}.role = 'owner'`,   // the owner's own acts: codes, roles, inviting with another role, handing it on
+  keeper: (m) => ` AND ${m}.role = 'owner'`,   // the owner's management, archived or not: roles, transfer, removing, archiving
+  nonOwner: (m) => ` AND ${m}.role != 'owner'`,   // leaving or being removed: a live member who is not the owner, archived or not
 };
 
 /**
@@ -37,12 +37,14 @@ const NEEDS = {
  * plus what `need` asks ('member', 'writer', 'editor', 'owner', 'keeper' or 'nonOwner').
  * `space` and `user` are the bind slots to put in it ('?' by default, '?2' in a statement
  * that numbers its parameters); `alias` names the members table, so two checks can share a
- * statement. The caller binds its own slots.
+ * statement. The caller binds its own slots. Throws on a need, slot or alias it does not know.
  */
 export function spaceGuard(need, { space = '?', user = '?', alias = 'gm' } = {}) {
-  const sa = alias + 's';
-  return `EXISTS (SELECT 1 FROM members AS ${alias} JOIN spaces AS ${sa} ON ${sa}.id = ${alias}.space_id
-    WHERE ${alias}.space_id = ${space} AND ${alias}.user_id = ${user} AND ${alias}.deleted_at IS NULL AND ${sa}.deleted_at IS NULL${NEEDS[need].replaceAll('SA', sa).replaceAll('MA', alias)})`;
+  if (!Object.hasOwn(NEEDS, need)) throw new Error('spaceGuard: unknown need ' + need);
+  if (!/^\?\d*$/.test(space) || !/^\?\d*$/.test(user) || !/^[a-z]+$/.test(alias)) throw new Error('spaceGuard: bad slot or alias');
+  const sp = alias + 's';
+  return `EXISTS (SELECT 1 FROM members AS ${alias} JOIN spaces AS ${sp} ON ${sp}.id = ${alias}.space_id
+    WHERE ${alias}.space_id = ${space} AND ${alias}.user_id = ${user} AND ${alias}.deleted_at IS NULL AND ${sp}.deleted_at IS NULL${NEEDS[need](alias, sp)})`;
 }
 const guard = (need) => (spaceId, userId) => ({ sql: spaceGuard(need), binds: [spaceId, userId] });
 /** Reading a space: any live member, archived or not. */

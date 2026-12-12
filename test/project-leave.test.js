@@ -32,6 +32,13 @@ describe('leaving or being removed from a project (spec §10, §13)', () => {
     expect((await post(sam, `/api/spaces/${space.id}/leave`, {})).status).toBe(404);
   });
 
+  it('the owner removes a member of an archived project; an editor cannot', async () => {
+    const { owner, sam, kim, space } = await team();
+    await env.DB.prepare('UPDATE spaces SET archived = 1 WHERE id = ?').bind(space.id).run();
+    expect((await sam(`/api/spaces/${space.id}/members/${kim.id}`, { method: 'DELETE' })).status).toBe(403);
+    expect((await owner(`/api/spaces/${space.id}/members/${kim.id}`, { method: 'DELETE' })).status).toBe(204);
+  });
+
   it('the owner removes a member the same way; the owner cannot leave', async () => {
     const { owner, kim, space } = await team();
     expect((await owner(`/api/spaces/${space.id}/members/${kim.id}`, { method: 'DELETE' })).status).toBe(204);

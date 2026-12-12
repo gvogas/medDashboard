@@ -2,7 +2,7 @@
 // Worker-made ids, the space revision and a space's summary. Making a class, its details,
 // roles and transfer follow below; invites and join codes are in worker/invites.js.
 import { HttpError } from './http.js';
-import { assertAllowed, assertKeeper, keeperGuard, memberGuard, scopeOf } from './access.js';
+import { assertAllowed, assertKeeper, keeperGuard, memberGuard, scopeOf, spaceGuard } from './access.js';
 import { REVIEW_ID } from '../src/core/shared.ts';
 import { COURSE_COLOURS } from './validate.js';
 import { noteStmt, undoneStmt } from './activity.js';
@@ -82,8 +82,7 @@ export const joinPrefs = (db, userId, spaceId, now = Date.now()) => db.prepare(`
       (SELECT c.color FROM courses AS c WHERE c.scope = 'c:' || ?2 LIMIT 1),
       '#17B3AE'),
     NULL, COALESCE((SELECT c.term FROM courses AS c WHERE c.scope = 'c:' || ?2 AND c.deleted_at IS NULL LIMIT 1), ''), 0, ?4, ?4, ${NEXT_ROW_REVISION}
-  WHERE EXISTS (SELECT 1 FROM members WHERE space_id = ?2 AND user_id = ?1 AND deleted_at IS NULL)
-    AND EXISTS (SELECT 1 FROM spaces WHERE id = ?2 AND deleted_at IS NULL)
+  WHERE ${spaceGuard('member', { space: '?2', user: '?1' })}
   ON CONFLICT (user_id, id) DO UPDATE SET color = excluded.color, target = NULL, term = excluded.term, archived = 0,
     updated_at = excluded.updated_at, deleted_at = NULL, revision = space_prefs.revision + 1
     WHERE space_prefs.deleted_at IS NOT NULL`).bind(userId, spaceId, PALETTE, now);
@@ -289,7 +288,7 @@ export async function transfer(db, userId, spaceId, targetId, now = Date.now()) 
   const [demoted] = await db.batch([
     db.prepare(`UPDATE members SET role = 'editor', updated_at = ?, revision = revision + 1
       WHERE space_id = ? AND user_id = ? AND role = 'owner' AND deleted_at IS NULL AND ${g.sql}
-        AND EXISTS (SELECT 1 FROM members AS t WHERE t.space_id = ? AND t.user_id = ? AND t.deleted_at IS NULL)`)
+        AND ${spaceGuard('member', { alias: 't' })}`)
       .bind(now, spaceId, userId, ...g.binds, spaceId, targetId),
     db.prepare(`UPDATE members SET role = 'owner', updated_at = ?, revision = revision + 1
       WHERE space_id = ? AND user_id = ? AND deleted_at IS NULL AND changes() > 0`).bind(now, spaceId, targetId),

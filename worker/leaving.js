@@ -221,7 +221,7 @@ export async function setArchived(db, userId, spaceId, archived, now = Date.now(
 }
 
 /* The owner, the space's only live member. */
-const CLOSING = "EXISTS (SELECT 1 FROM members AS lv WHERE lv.space_id = ?2 AND lv.user_id = ?1 AND lv.deleted_at IS NULL AND lv.role = 'owner') AND (SELECT count(*) FROM members AS sm WHERE sm.space_id = ?2 AND sm.deleted_at IS NULL) = 1";
+const CLOSING = spaceGuard('keeper', { space: '?2', user: '?1', alias: 'lv' }) + " AND (SELECT count(*) FROM members AS sm WHERE sm.space_id = ?2 AND sm.deleted_at IS NULL) = 1";
 
 /**
  * Delete a class (spec §13): the owner, while nobody else is in it (409 members). Keep a copy

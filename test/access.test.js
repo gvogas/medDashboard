@@ -42,11 +42,21 @@ describe('the guards', () => {
       archived: { owner: [1, 0, 0, 0, 1, 0], editor: [1, 0, 0, 0, 0, 1], member: [1, 0, 0, 0, 0, 1], left: [0, 0, 0, 0, 0, 0], outsider: [0, 0, 0, 0, 0, 0] },
       deleted: Object.fromEntries(Object.keys(ids).map((name) => [name, [0, 0, 0, 0, 0, 0]])),
     };
+    /* the five named guards are the same checks, so each must match its own column of the table */
+    const named = { member: memberGuard, writer: writerGuard, editor: editorGuard, owner: ownerGuard, keeper: keeperGuard };
+    const askNamed = async (need, spaceId, userId) => {
+      const g = named[need](spaceId, userId);
+      return (await env.DB.prepare(`SELECT ${g.sql} AS ok`).bind(...g.binds).first()).ok;
+    };
     for (const [state, space] of Object.entries({ live, archived, deleted })) {
       for (const [name, want] of Object.entries(table[state])) {
-        const got = [];
-        for (const need of needs) got.push(await ask(need, space.id, ids[name]));
+        const got = [], gotNamed = [];
+        for (const need of needs) {
+          got.push(await ask(need, space.id, ids[name]));
+          gotNamed.push(named[need] ? await askNamed(need, space.id, ids[name]) : want[needs.indexOf(need)]);
+        }
         expect([state, name, got]).toEqual([state, name, want]);
+        expect([state, name, gotNamed]).toEqual([state, name, want]);
       }
     }
   });
@@ -54,11 +64,10 @@ describe('the guards', () => {
   it('keep their (spaceId, userId) shape and take the slots and alias asked for', async () => {
     const owner = await createUser('ac-shape');
     const s = await makeSpace({ members: { [owner]: 'owner' } });
-    for (const guard of [memberGuard, writerGuard, editorGuard, ownerGuard, keeperGuard]) {
-      const g = guard(s.id, owner);
-      expect(g.binds).toEqual([s.id, owner]);
-      expect((await env.DB.prepare(`SELECT ${g.sql} AS ok`).bind(...g.binds).first()).ok).toBe(1);
-    }
+    for (const guard of [memberGuard, writerGuard, editorGuard, ownerGuard, keeperGuard]) expect(guard(s.id, owner).binds).toEqual([s.id, owner]);
+    expect(() => spaceGuard('member', { space: '?1; DROP' })).toThrow();
+    expect(() => spaceGuard('member', { alias: 'a b' })).toThrow();
+    expect(() => spaceGuard('nobody')).toThrow();
     expect(spaceGuard('member', { space: '?3', user: '?4', alias: 'zz' })).toMatch(/zz\.space_id = \?3 AND zz\.user_id = \?4/);
   });
 

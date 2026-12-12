@@ -214,6 +214,14 @@ describe('leaving and removing, through the routes', () => {
     expect((await remove(owner, member.id)).status).toBe(404);
   });
 
+  it('the owner removes a member from an archived class; nobody else does', async () => {
+    const { owner, member, s } = await three();
+    await env.DB.prepare('UPDATE spaces SET archived = 1 WHERE id = ?').bind(s.id).run();
+    const remove = (api, uid) => api(`/api/spaces/${s.id}/members/${uid}`, { method: 'DELETE' });
+    expect((await remove(member, owner.id)).status).toBe(403);
+    expect((await remove(owner, member.id)).status).toBe(204);
+  });
+
   it('a member who merged their course gets it back under its ids on leaving', async () => {
     const { member, s } = await three();
     await env.DB.prepare("INSERT INTO courses (scope, id, code, name, color, created_at, updated_at, deleted_at) VALUES ('u:' || ?, 'web', 'WEB', 'Web', '#17B3AE', 1, 1, 5)").bind(member.id).run();
