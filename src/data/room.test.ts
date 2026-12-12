@@ -1,34 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-/* A store in memory (run.ts keeps the run in meta; sessions are saved) and the rooms API
-   as a set of mocks. run.ts and core/timer.ts are the real engine. */
+/* The real store (fake-indexeddb, src/test/real-store.ts): run.ts keeps the run in its meta
+   store, and the sessions are saved to it. The rooms API is a set of mocks. run.ts and
+   core/timer.ts are the real engine. */
 const fake = vi.hoisted(() => ({
-    meta: new Map<string, unknown>(),
-    sessions: [] as Record<string, unknown>[],
-    data: { study_sessions: [] as Record<string, unknown>[], profile: { id: "me" } as Record<string, unknown> | null },
     rooms: {
         create: vi.fn(), get: vi.fn(), join: vi.fn(), leave: vi.fn(async () => null), clock: vi.fn(), invite: vi.fn(), label: vi.fn(), messages: vi.fn(), say: vi.fn(),
     },
 }))
-vi.mock("@/core/store", () => ({
-    data: fake.data,
-    subscribe: () => () => {},
-    meta: {
-        get: async (key: string) => structuredClone(fake.meta.get(key) ?? null),
-        set: async (key: string, value: unknown) => { fake.meta.set(key, structuredClone(value)) },
-    },
-    saveStudySession: async (s: Record<string, unknown>) => {
-        fake.sessions.push(s)
-        fake.data.study_sessions = [...fake.data.study_sessions.filter((x) => x.id !== s.id), { ...s, revision: 3 }]
-    },
-}))
 vi.mock("@/core/api", async (orig) => ({ ...(await orig<typeof import("@/core/api")>()), api: { rooms: fake.rooms } }))
 
+import { closeRealStore, FAKE_TIMERS, openRealStore } from "@/test/real-store"
 import * as run from "./run"
 import { hostClock, joinRoom, leaveRoom, poll, resetRoom, roomNow, sendChat, startRoom } from "./room"
 import { currentToast, hideToast } from "./toast"
 import { ApiError } from "@/core/api"
 import type { RoomMember, RoomView } from "./types"
+
+let store: Awaited<ReturnType<typeof openRealStore>>
+/* the signed-in user's id: the room's member list says which one is you */
+const me = () => store.data.profile!.id
 
 const MIN = 60_000
 const T0 = 1_800_000_000_000
@@ -46,15 +37,15 @@ function view(extra: { members?: RoomMember[]; pausedAt?: number | null; endedAt
             id: "room00000001", hostId: extra.hostId ?? "host", endedAt: extra.endedAt ?? null, feed: [],
             run: { flow: FLOW, startedAt: T0 + SKEW, pausedAt: extra.pausedAt ?? null, pausedMs: 0, skippedMs: 0, skippedStudyMs: 0 },
         },
-        members: extra.members ?? [member("host"), member("me", { joinedAt: T0 + SKEW + 10 * MIN, joinedStudyMs: 10 * MIN })],
+        members: extra.members ?? [member("host"), member(me(), { joinedAt: T0 + SKEW + 10 * MIN, joinedStudyMs: 10 * MIN })],
         tag: extra.tag ?? "1.0", now: Date.now() + SKEW,
     }
 }
 
-beforeEach(() => {
-    vi.useFakeTimers()
+beforeEach(async () => {
+    store = await openRealStore()
+    vi.useFakeTimers(FAKE_TIMERS)
     vi.setSystemTime(T0 + 10 * MIN)
-    fake.meta.clear(); fake.sessions.length = 0; fake.data.study_sessions = []
     Object.values(fake.rooms).forEach((f) => f.mockReset())
     fake.rooms.leave.mockResolvedValue(null)
 })
@@ -63,6 +54,7 @@ afterEach(async () => {
     resetRoom()
     hideToast()
     vi.useRealTimers()
+    await closeRealStore()
 })
 
 describe("a room run", () => {
@@ -104,7 +96,7 @@ describe("a room run", () => {
         await joinRoom("room00000001", "bio", null, "BIO")
         vi.setSystemTime(T0 + 30 * MIN)   /* 15 min study, then a 5 min break */
         await leaveRoom()
-        expect(fake.sessions).toEqual([expect.objectContaining({ id: "r-room00000001", roomId: "room00000001", studyMinutes: 15, startedAt: T0 + 10 * MIN, courseId: "bio" })])
+        expect(store.data.study_sessions).toEqual([expect.objectContaining({ id: "r-room00000001", roomId: "room00000001", studyMinutes: 15, startedAt: T0 + 10 * MIN, courseId: "bio" })])
         expect(fake.rooms.leave).toHaveBeenCalledWith("room00000001")
         expect(run.active()).toBe(false)
     })
@@ -115,7 +107,7 @@ describe("a room run", () => {
         fake.rooms.get.mockResolvedValue(view({ pausedAt: T0 + SKEW + 20 * MIN, endedAt: T0 + SKEW + 20 * MIN }))
         vi.setSystemTime(T0 + 40 * MIN)
         await poll()
-        expect(fake.sessions).toEqual([expect.objectContaining({ studyMinutes: 10 })])
+        expect(store.data.study_sessions).toEqual([expect.objectContaining({ studyMinutes: 10 })])
         expect(fake.rooms.leave).not.toHaveBeenCalled()
         expect(currentToast()?.text).toMatch(/HOST ended the session/)
     })
@@ -125,9 +117,9 @@ describe("a room run", () => {
         await joinRoom("room00000001", "bio", null, "BIO")
         vi.setSystemTime(T0 + 24 * MIN)
         /* the server dates the leave to when you were last seen */
-        fake.rooms.get.mockResolvedValue(view({ members: [member("host"), member("me", { state: "left", earlierMs: 3 * MIN, joinedStudyMs: 10 * MIN, leftAt: T0 + SKEW + 13 * MIN })] }))
+        fake.rooms.get.mockResolvedValue(view({ members: [member("host"), member(me(), { state: "left", earlierMs: 3 * MIN, joinedStudyMs: 10 * MIN, leftAt: T0 + SKEW + 13 * MIN })] }))
         await poll()
-        expect(fake.sessions).toEqual([expect.objectContaining({ studyMinutes: 3 })])
+        expect(store.data.study_sessions).toEqual([expect.objectContaining({ studyMinutes: 3 })])
         expect(run.active()).toBe(false)
         expect(currentToast()?.text).toMatch(/after a while away/)
     })
@@ -136,7 +128,7 @@ describe("a room run", () => {
         fake.rooms.join.mockResolvedValue(view())
         await joinRoom("room00000001", "bio", null, "BIO")
         vi.setSystemTime(T0 + 14 * MIN)
-        fake.rooms.get.mockResolvedValue(view({ members: [member("host"), member("me", { state: "left", earlierMs: 4 * MIN, joinedStudyMs: 10 * MIN, leftAt: T0 + SKEW + 14 * MIN })] }))
+        fake.rooms.get.mockResolvedValue(view({ members: [member("host"), member(me(), { state: "left", earlierMs: 4 * MIN, joinedStudyMs: 10 * MIN, leftAt: T0 + SKEW + 14 * MIN })] }))
         await poll()
         expect(run.active()).toBe(false)
         expect(currentToast()?.text).toBe("You left the room. Your minutes are saved.")
@@ -147,7 +139,7 @@ describe("a room run", () => {
         fake.rooms.create.mockRejectedValue(new ApiError(429, {}))
         expect(await startRoom(FLOW, "bio", null, "BIO", [])).toMatch(/a lot of rooms/)
         expect(run.active()).toBe(true)
-        expect(fake.sessions).toEqual([])
+        expect(store.data.study_sessions).toEqual([])
     })
 
     it("writes the same session again with the total after a rejoin", async () => {
@@ -155,14 +147,20 @@ describe("a room run", () => {
         await joinRoom("room00000001", "bio", null, "BIO")
         vi.setSystemTime(T0 + 15 * MIN)
         await leaveRoom()
+        expect(store.data.study_sessions.map((s) => [s.id, s.studyMinutes])).toEqual([["r-room00000001", 5]])
+        /* the first write uploads: the server gives the row a revision, which the next write must keep */
+        const op = (await store.pending()).find((o) => o.key === "study_sessions:r-room00000001")!
+        await store.settleOperation(op, { ...op.body!, revision: 3 })
+        expect(store.data.study_sessions[0]).toMatchObject({ revision: 3 })
         vi.setSystemTime(T0 + 20 * MIN)
-        fake.rooms.join.mockResolvedValue(view({ members: [member("host"), member("me", { joinedAt: T0 + SKEW + 10 * MIN, joinedStudyMs: 20 * MIN, earlierMs: 5 * MIN })] }))
+        fake.rooms.join.mockResolvedValue(view({ members: [member("host"), member(me(), { joinedAt: T0 + SKEW + 10 * MIN, joinedStudyMs: 20 * MIN, earlierMs: 5 * MIN })] }))
         await joinRoom("room00000001", "bio", null, "BIO")
         vi.setSystemTime(T0 + 24 * MIN)
         await leaveRoom()
-        expect(fake.sessions.map((s) => [s.id, s.studyMinutes])).toEqual([["r-room00000001", 5], ["r-room00000001", 9]])
-        /* the second write keeps the row's revision, so it updates it */
-        expect(fake.sessions[1]).toMatchObject({ revision: 3, startedAt: T0 + 10 * MIN })
+        /* one row, written again with the total, and its revision kept so that it updates the first */
+        expect(store.data.study_sessions.map((s) => [s.id, s.studyMinutes])).toEqual([["r-room00000001", 9]])
+        expect(store.data.study_sessions[0]).toMatchObject({ revision: 3, startedAt: T0 + 10 * MIN })
+        expect((await store.pending()).find((o) => o.key === "study_sessions:r-room00000001")).toMatchObject({ revision: 3 })
     })
 })
 
@@ -176,11 +174,11 @@ describe("the host's controls", () => {
     })
 
     it("pause for everyone as the host", async () => {
-        const started = view({ hostId: "me", members: [member("me")] })
+        const started = view({ hostId: me(), members: [member(me())] })
         fake.rooms.create.mockResolvedValue(started)
         expect(await startRoom(FLOW, "bio", null, "BIO", ["pal"])).toBe("")
         expect(fake.rooms.create).toHaveBeenCalledWith(FLOW, "BIO", ["pal"])
-        fake.rooms.clock.mockResolvedValue(view({ hostId: "me", members: [member("me")], pausedAt: T0 + SKEW + 10 * MIN }))
+        fake.rooms.clock.mockResolvedValue(view({ hostId: me(), members: [member(me())], pausedAt: T0 + SKEW + 10 * MIN }))
         await hostClock("pause")
         expect(fake.rooms.clock).toHaveBeenCalledWith("room00000001", "pause")
         expect(run.read()?.paused).toBe(true)
@@ -198,7 +196,7 @@ describe("the room's chat", () => {
         await poll()
         expect(fake.rooms.messages).toHaveBeenLastCalledWith("room00000001", 0)
         expect(roomNow().chat.map((m) => m.body)).toEqual(["hi"])
-        fake.rooms.messages.mockResolvedValueOnce({ messages: [msg(2, "hello", "me")] })
+        fake.rooms.messages.mockResolvedValueOnce({ messages: [msg(2, "hello", me())] })
         await poll()
         expect(fake.rooms.messages).toHaveBeenLastCalledWith("room00000001", 1)
         expect(roomNow().chat.map((m) => [m.id, m.body])).toEqual([[1, "hi"], [2, "hello"]])
@@ -207,8 +205,8 @@ describe("the room's chat", () => {
     it("sends a message, shows it, and clears nothing on success", async () => {
         fake.rooms.join.mockResolvedValue(view())
         await joinRoom("room00000001", "bio", null, "BIO")
-        fake.rooms.say.mockResolvedValue(msg(3, "ready?", "me"))
-        fake.rooms.messages.mockResolvedValue({ messages: [msg(3, "ready?", "me")] })
+        fake.rooms.say.mockResolvedValue(msg(3, "ready?", me()))
+        fake.rooms.messages.mockResolvedValue({ messages: [msg(3, "ready?", me())] })
         expect(await sendChat("  ready?  ")).toBe("")
         expect(fake.rooms.say).toHaveBeenCalledWith("room00000001", "ready?")
         expect(roomNow().chat).toEqual([expect.objectContaining({ id: 3, body: "ready?" })])
