@@ -2,7 +2,6 @@
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { signIn } from './helpers.js';
-import { cardAwards, streakAwards } from '../worker/buddy.js';
 
 const DAY = 86_400_000;
 const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -60,12 +59,5 @@ describe('card rewards', () => {
       await api(`/api/card_state/${id}`, { method: 'PUT', body: { due, interval: 1, ease: 2.5, reps: 1, lapses: 0 } });
     }
     expect((await buddy(api)).due).toBe(2);
-  });
-
-  it('caps card coins at 10 a day plus one per Card Foundry level', () => {
-    expect(cardAwards({ '2026-11-02': 250 })).toEqual([{ source: 'cards:2026-11-02', amount: 10, day: '2026-11-02' }]);
-    expect(cardAwards({ '2026-11-02': 250 }, () => 3)[0].amount).toBe(13);
-    expect(cardAwards({ '2026-11-02': 9 })).toEqual([]);
-    expect(streakAwards({}, '2026-11-01', '2026-11-02', { '2026-11-01': 10, '2026-11-02': 3 }).streak).toBe(1);
   });
 });

@@ -18,4 +18,5 @@
 
 ## Plans
 
-- Active plans: `docs/superpowers/plans/2026-11-02-study-buddy.md` and `docs/superpowers/plans/2026-11-03-ai-practice.md`. Follow their task order and decisions.
+- Active plans: `docs/superpowers/plans/2026-12-11-deepening.md` runs first; `docs/superpowers/plans/2026-11-02-study-buddy.md` and `docs/superpowers/plans/2026-11-03-ai-practice.md` resume after it. Follow their task order and decisions.
+- Domain words: `GLOSSARY.md`.
