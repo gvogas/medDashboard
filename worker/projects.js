@@ -3,7 +3,7 @@
 // team's), and deleting it. Tasks themselves are ordinary shared writes (worker/db.js), whose
 // member rules have been there since Stage 2. Open to everyone since Stage 10.
 import { HttpError } from './http.js';
-import { assertKeeper, assertOwner, keeperGuard, memberGuard, ownerGuard } from './access.js';
+import { assertKeeper, assertOwner, keeperGuard, memberGuard, ownerGuard, spaceGuard } from './access.js';
 import { MY_SPACES, NEXT_ROW_REVISION, NEXT_SPACE_REVISION, SPACE_LIMIT, joinPrefs, randomId, spaceSummary, touchSpace } from './spaces.js';
 import { BUCKET, NAME } from './accounts.js';
 import { SPACE_ID } from './validate.js';
@@ -95,9 +95,8 @@ export async function linkProject(db, userId, spaceId, parent, now = Date.now())
 }
 
 /* ?1 the person, ?2 the space, ?3 who acts, ?4 now. A live member of the live space who is not the owner; and ?3 its live owner. */
-const LIVE_MEMBER = `EXISTS (SELECT 1 FROM spaces AS ls WHERE ls.id = ?2 AND ls.deleted_at IS NULL)
-  AND EXISTS (SELECT 1 FROM members AS lv WHERE lv.space_id = ?2 AND lv.user_id = ?1 AND lv.deleted_at IS NULL AND lv.role != 'owner')`;
-const ACTOR_OWNS = "EXISTS (SELECT 1 FROM members AS ow WHERE ow.space_id = ?2 AND ow.user_id = ?3 AND ow.role = 'owner' AND ow.deleted_at IS NULL)";
+const LIVE_MEMBER = spaceGuard('nonOwner', { space: '?2', user: '?1', alias: 'lv' });
+const ACTOR_OWNS = spaceGuard('keeper', { space: '?2', user: '?3', alias: 'ow' });
 
 /** ?1 taken out of every live task's assignees in the project ?2 (a task left with nobody is unassigned; the trigger says so). */
 const STRIP = (live) => `UPDATE items SET assignees = (SELECT json_group_array(a.value) FROM json_each(items.assignees) AS a WHERE a.value != ?1),
@@ -129,8 +128,7 @@ export async function leaveProject(db, userId, spaceId, actorId = userId, now = 
 }
 
 /* keeperGuard's SQL with the space and the owner numbered ?1 and ?2 (a plain ? beside numbered ones would be numbered past them). */
-const OWNER_HERE = `EXISTS (SELECT 1 FROM members AS gm JOIN spaces AS gs ON gs.id = gm.space_id
-  WHERE gm.space_id = ?1 AND gm.user_id = ?2 AND gm.deleted_at IS NULL AND gs.deleted_at IS NULL AND gm.role = 'owner')`;
+const OWNER_HERE = spaceGuard('keeper', { space: '?1', user: '?2' });
 
 /**
  * The owner deletes the project (Decision 7), archived or not, with its title typed as

@@ -9,7 +9,7 @@
 //   ?8 the items a keep copies (JSON)   ?9 who acts (a removal's owner)
 import { HttpError } from './http.js';
 import { logError, messageOf } from './errors.js';
-import { assertAllowed, assertKeeper, keeperGuard, roleOf } from './access.js';
+import { assertAllowed, assertKeeper, keeperGuard, roleOf, spaceGuard } from './access.js';
 import { LIVE_MEMBERS, NEXT_ROW_REVISION, NEXT_SPACE_REVISION, touchSpace } from './spaces.js';
 import { REVIEW_ID } from '../src/core/shared.ts';
 import { DELETE_ACCOUNT, HAND_ON } from './accounts.js';
@@ -165,8 +165,8 @@ export async function detach(db, userId, spaceId, { keepCopy, who, actor = null,
 }
 
 /* Whom a statement may still detach: a live member who is not the owner (leaving, or removed by ?9, the live owner). */
-const LEAVING = "EXISTS (SELECT 1 FROM members AS lv WHERE lv.space_id = ?2 AND lv.user_id = ?1 AND lv.deleted_at IS NULL AND lv.role != 'owner')";
-const REMOVING = `${LEAVING} AND EXISTS (SELECT 1 FROM members AS ow WHERE ow.space_id = ?2 AND ow.user_id = ?9 AND ow.role = 'owner' AND ow.deleted_at IS NULL)`;
+const LEAVING = spaceGuard('nonOwner', { space: '?2', user: '?1', alias: 'lv' });
+const REMOVING = `${LEAVING} AND ${spaceGuard('keeper', { space: '?2', user: '?9', alias: 'ow' })}`;
 /* For noteStmt (Decision 9): the membership of ?9 ended in this batch, so a retry writes no activity. */
 const ENDED = 'EXISTS (SELECT 1 FROM members WHERE space_id = ?1 AND user_id = ?9 AND deleted_at = ?8)';
 
@@ -221,7 +221,7 @@ export async function setArchived(db, userId, spaceId, archived, now = Date.now(
 }
 
 /* The owner, the space's only live member. */
-const CLOSING = "EXISTS (SELECT 1 FROM members AS lv WHERE lv.space_id = ?2 AND lv.user_id = ?1 AND lv.deleted_at IS NULL AND lv.role = 'owner') AND (SELECT count(*) FROM members AS sm WHERE sm.space_id = ?2 AND sm.deleted_at IS NULL) = 1";
+const CLOSING = spaceGuard('keeper', { space: '?2', user: '?1', alias: 'lv' }) + " AND (SELECT count(*) FROM members AS sm WHERE sm.space_id = ?2 AND sm.deleted_at IS NULL) = 1";
 
 /**
  * Delete a class (spec §13): the owner, while nobody else is in it (409 members). Keep a copy
@@ -241,7 +241,7 @@ export async function deleteClass(db, userId, spaceId, keepCopy, now = Date.now(
 /* The items a keep names (?8) that are removed and hold something of yours in your live mark. */
 const KEPT = `(SELECT km.item_id FROM marks AS km JOIN items AS ki ON ki.scope = ?4 AND ki.id = km.item_id AND ki.deleted_at IS NOT NULL
   WHERE km.user_id = ?1 AND km.space_id = ?2 AND km.deleted_at IS NULL AND km.item_id IN (SELECT value FROM json_each(?8)) AND ${MEANINGFUL('km')})`;
-const MEMBER_LIVE = 'EXISTS (SELECT 1 FROM members AS kl WHERE kl.space_id = ?2 AND kl.user_id = ?1 AND kl.deleted_at IS NULL)';
+const MEMBER_LIVE = spaceGuard('member', { space: '?2', user: '?1', alias: 'kl' });
 /* The class a kept copy is filed under: none once you are no longer in it (the purge keeps for people who left). */
 const FILED = `(CASE WHEN ${MEMBER_LIVE} THEN ?2 END)`;
 /* The copy of the class item `col` that this batch wrote: if its id became live in between, the copy did not land, so nothing else moves and your mark stays for a later keep. */
@@ -280,8 +280,7 @@ export async function keep(db, userId, spaceId, itemId, now = Date.now()) {
 }
 
 /* The owner or an editor of the unarchived class. */
-const EDITOR = `EXISTS (SELECT 1 FROM members AS gm JOIN spaces AS gs ON gs.id = gm.space_id WHERE gm.space_id = ?2 AND gm.user_id = ?1
-  AND gm.deleted_at IS NULL AND gs.deleted_at IS NULL AND gs.archived = 0 AND gm.role IN ('owner', 'editor'))`;
+const EDITOR = spaceGuard('editor', { space: '?2', user: '?1' });
 
 /**
  * Share items of yours filed under a class with it (spec §13; absorb {items}): each becomes a
