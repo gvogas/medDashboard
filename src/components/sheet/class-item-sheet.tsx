@@ -210,6 +210,7 @@ function ClassItemCard({ itemKey, bar }: { itemKey: string; bar: boolean }) {
 function ClassFields({ itemKey, it, f, bg, items, course, siblings }: { itemKey: string; it: Item; f: string; bg: string; items: Item[]; course: Course | null; siblings: Item[] }) {
     const cal = schoolCal()
     const types = typeList(bg, items).filter((t) => !t.custom && (t.id === it.type || !t.hidden))
+    const [endBad, setEndBad] = useState(false)
     const set = (field: ItemField, value: unknown) => void editRow(itemKey, deriveEdit(it, field, value, () => course, cal))
     return (
         <>
@@ -219,10 +220,16 @@ function ClassFields({ itemKey, it, f, bg, items, course, siblings }: { itemKey:
                     <DatePicker value={it.date} busy={busyDays(items, it.id)} onChange={(d) => set("date", d)} />
                 </Prop>
                 <Prop icon={ICONS.time} label="Time" htmlFor={f + "start"}>
-                    <span className="flex items-center gap-1.5">
+                    <span className="flex flex-wrap items-center gap-1.5">
                         <TimeField id={f + "start"} label="Start time" className={QUIET} value={it.start} onChange={(v) => set("start", v)} />
                         <span className="text-[12px] text-muted-foreground">to</span>
-                        <TimeField label="End time" className={QUIET} value={it.end} onChange={(v) => set("end", v)} />
+                        <TimeField label="End time" className={QUIET} value={it.end} invalid={endBad} onChange={(v) => {
+                            /* an end not after the start is refused, not rewritten: the field says so */
+                            const early = !!v && !!it.start && v <= it.start
+                            setEndBad(early)
+                            if (!early) set("end", v)
+                        }} />
+                        {endBad && <span role="status" className="text-[12px] text-destructive">Ends before it starts</span>}
                     </span>
                 </Prop>
                 <Prop icon={ICONS.room} label="Room" htmlFor={f + "where"}>
