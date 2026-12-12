@@ -1,6 +1,7 @@
-// The Admin page's Study AI tab (spec §9, Admin › Study Buddy): Generate here's estimated
-// Workers AI neurons today against the day's ceiling, generations by provider, the last 14
-// days, and the caps (free uses a day per person, extras buyable with coins, the ceiling).
+// The Admin page's Study AI tab (spec §9, Admin › Study Buddy): the estimated Workers AI
+// neurons today (Import with AI reads and Generate here together) against the day's ceiling,
+// generations by provider, neurons by kind, the last 14 days, and the caps (free uses a day
+// per person, extras buyable with coins, the ceiling).
 // A changed cap applies to the next call. Use your own AI never shows here: it costs nothing.
 
 import { useEffect, useState } from "react"
@@ -13,10 +14,11 @@ import { problem, useLoad } from "./use-admin"
 
 const gens = (n: number) => `${n} generation${n === 1 ? "" : "s"}`
 const ROW = "flex flex-wrap items-center gap-3 border-b border-line-2 py-2 last:border-b-0 text-[12.5px]"
+const KINDS = ["reads", "cards"]
 const CAPS: [keyof StudyAiAdmin["caps"], string, string, number, number][] = [
     ["perUser", "Free generations a day", "per person", 0, 20],
     ["extraMax", "Extra uses buyable a day", "60 coins each", 0, 5],
-    ["ceiling", "Daily neuron ceiling", "for all study AI", 0, 9000],
+    ["ceiling", "Daily neuron ceiling", "Import with AI and Generate here together", 0, 9000],
 ]
 
 export function StudyAiTab() {
@@ -38,11 +40,12 @@ export function StudyAiTab() {
         <div className="grid gap-4">
             <Panel title="Today" head={<HeadNote>{gens(today.generations)}</HeadNote>}>
                 <div className="grid gap-2 px-5 py-4">
-                    <span className="text-[13px] text-ink-2"><b className="font-mono text-foreground">{today.neurons.toLocaleString()}</b> of {today.ceiling.toLocaleString()} neurons (estimated, Workers AI's free 10,000 a day is shared with Import with AI)</span>
+                    <span className="text-[13px] text-ink-2"><b className="font-mono text-foreground">{today.neurons.toLocaleString()}</b> of {today.ceiling.toLocaleString()} neurons (estimated, Import with AI reads and Generate here together; Workers AI's free allowance is 10,000 a day)</span>
                     <div role="meter" aria-label="Neurons used today" aria-valuemin={0} aria-valuemax={today.ceiling} aria-valuenow={today.neurons} className="h-2 overflow-hidden rounded-full bg-muted">
                         <div className="h-full rounded-full" style={{ width: pct + "%", background: pct >= 100 ? "var(--crit)" : pct >= 75 ? "var(--warn)" : "var(--study)" }} />
                     </div>
                     {Object.keys(today.byProvider).length > 0 && <span className="text-[12.5px] text-muted-foreground">By provider: {Object.entries(today.byProvider).map(([p, n]) => `${p} ${n}`).join(", ")}</span>}
+                    {Object.keys(today.byKind).length > 0 && <span className="text-[12.5px] text-muted-foreground">By kind: {KINDS.filter((k) => k in today.byKind).map((k) => `${k} ${today.byKind[k]}`).join(", ")}</span>}
                 </div>
             </Panel>
             <Panel title="Last 14 days">

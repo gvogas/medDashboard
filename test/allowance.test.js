@@ -148,6 +148,25 @@ describe('the neuron ceiling', () => {
     } finally { await clearMeta(); }
   });
 
+  it('a ticket opened before the ceiling was reached can still claim and settle after it', async () => {
+    await clearMeta();
+    await caps({ perUser: 3, extraMax: 2, ceiling: 100 });
+    try {
+      const id = await user(), other = await user();
+      const early = await openAllowance(e, id, 'reads');
+      const t = await openAllowance(e, other, 'cards');
+      await t.claim();
+      t.usage.add(GPT, tokens);
+      await t.done('workers');
+      await expect(openAllowance(e, other, 'reads')).rejects.toMatchObject({ status: 429, body: { error: 'ai_busy' } });
+      await early.claim();
+      early.usage.add(SCOUT, tokens);
+      await early.done();
+      expect((await usesLeft(env.DB, id, 'reads')).left).toBe(OUTLINE_DAILY_LIMIT - 1);
+      expect((await studyAiAdmin(env.DB)).today.byKind.reads).toBe(neuronsOf(SCOUT, tokens));
+    } finally { await clearMeta(); }
+  });
+
   it('a read\'s neurons count toward the ceiling a card run sees', async () => {
     await clearMeta();
     await caps({ perUser: 3, extraMax: 2, ceiling: 300 });

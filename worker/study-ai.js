@@ -8,7 +8,7 @@
 import { json, readJson, HttpError } from './http.js';
 import { requireUser } from './auth.js';
 import { requireAdmin } from './admin.js';
-import { cardsStatus, openAllowance, studyAiAdmin, usesLeft, validateCaps } from './allowance.js';
+import { cardsStatus, openAllowance, saveCaps, studyAiAdmin, usesLeft, validateCaps } from './allowance.js';
 import { askJson, modelAnswer } from './ai.js';
 import { cardsPrompt, cutText, HERE_LIMIT, LEVELS, TOPIC_MAX } from '../src/core/study-prompts.ts';
 import { checkCards, CARDS_MAX, parseAnswer } from '../src/core/study-answers.ts';
@@ -107,8 +107,7 @@ export const studyAiRoutes = [
   ['PUT', route('admin/study-ai/caps'), async ({ request, env }) => {
     await requireAdmin(request, env);
     const caps = validateCaps(await readJson(request));
-    await env.DB.prepare("INSERT INTO app_meta (key, value, updated_at) VALUES ('studyai_caps', ?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?1, updated_at = ?2")
-      .bind(JSON.stringify(caps), Date.now()).run();
+    await saveCaps(env.DB, caps, Date.now());
     return json(await studyAiAdmin(env.DB));
   }],
 ];

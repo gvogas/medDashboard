@@ -41,6 +41,11 @@ export async function readCaps(db) {
     return Object.fromEntries(Object.entries(DEFAULT_CAPS).map(([k, d]) => [k, Number.isInteger(v?.[k]) ? v[k] : d]));
   } catch { return { ...DEFAULT_CAPS }; }
 }
+/** Save the caps (already validated) for the next call to read. */
+export function saveCaps(db, caps, now = Date.now()) {
+  return db.prepare("INSERT INTO app_meta (key, value, updated_at) VALUES ('studyai_caps', ?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?1, updated_at = ?2")
+    .bind(JSON.stringify(caps), now).run();
+}
 export function validateCaps(body) {
   const out = {};
   for (const [k, [lo, hi]] of Object.entries(CAP_LIMITS)) {
@@ -166,13 +171,15 @@ export async function openAllowance(env, userId, kind, now = Date.now()) {
       try {
         /* a use is handed back only to the window it was claimed in (audit L6) */
         if (resetAt !== null && GIVEN_BACK.has(code) && await mayGiveBack(db, k.giveBack, userId, now)) {
-          await giveBackTo(db, limitKey[kind](userId), resetAt);
-          given = true;
+          const r = await giveBackTo(db, limitKey[kind](userId), resetAt);
+          given = r?.meta?.changes > 0;
         }
       } catch { /* the run failed already: its own error is the one to report */ }
       /* the use may come back, but the neurons were spent: they count toward the day's ceiling,
          or answers with nothing usable could run the model without limit */
-      if (usage.neurons > 0) await recordUsage(db, day, kind, null, usage.neurons, now, 0).catch(() => {});
+      if (usage.neurons > 0) {
+        try { await recordUsage(db, day, kind, null, usage.neurons, now, 0); } catch { /* the run failed already */ }
+      }
       return given;
     },
   };
