@@ -3,30 +3,9 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { stubMatchMedia } from "@/components/test-media"
 
 // The focus screen over the real study-timer.ts, run.ts and core/timer.ts, and the real
-// Spotify engine behind the music pill and panel (with a fake Worker). The store is in
-// memory: the meta store where run.ts keeps the run, the sessions it logs, the profile.
-// Esc goes through data/keyboard.ts, as on the page.
-const fake = vi.hoisted(() => ({
-    meta: new Map<string, unknown>(),
-    data: {
-        items: [] as unknown[], courses: [] as unknown[], quotes: [] as unknown[], achievements: [] as unknown[],
-        study_sessions: [] as Record<string, unknown>[],
-        profile: null as Record<string, unknown> | null,
-    },
-}))
-vi.mock("@/core/store", () => ({
-    data: fake.data,
-    conflicts: [],
-    subscribe: () => () => {},
-    course: (id: string) => (fake.data.courses as { id: string }[]).find((c) => c.id === id) || null,
-    item: (id: string) => (fake.data.items as { id: string }[]).find((c) => c.id === id) || null,
-    meta: {
-        get: async (key: string) => structuredClone(fake.meta.get(key) ?? null),
-        set: async (key: string, value: unknown) => { fake.meta.set(key, structuredClone(value)) },
-    },
-    saveStudySession: async (s: Record<string, unknown>) => { fake.data.study_sessions = [...fake.data.study_sessions, s] },
-    saveProfile: async (patch: Record<string, unknown>) => { fake.data.profile = { ...fake.data.profile, ...structuredClone(patch) } },
-}))
+// Spotify engine behind the music pill and panel (with a fake Worker). The store is the real
+// one on fake-indexeddb (src/test/real-store.ts): the meta store where run.ts keeps the run, the
+// sessions it logs, the profile. Esc goes through data/keyboard.ts, as on the page.
 vi.mock("@/data/query", () => ({ termStart: () => null, schoolCal: () => null }))
 vi.mock("@/data/study-controller", () => ({ setView: vi.fn() }))
 vi.mock("@/data/sidebar", () => ({ setSide: vi.fn(), sideOpen: () => false }))
@@ -38,8 +17,8 @@ vi.mock("@/core/api", async (importOriginal) => ({
     spotifyRetryAt: () => 0,
 }))
 
+import { closeRealStore, openRealStore } from "@/test/real-store"
 import * as focus from "@/data/run"
-import { normalizeCourse, normalizeItem } from "@/core/model"
 import { onKeydown } from "@/data/keyboard"
 import { getStudyBadge, notify } from "@/bridge"
 import { ui } from "@/data/ui"
@@ -62,22 +41,24 @@ beforeAll(() => {
     document.addEventListener("keydown", onKeydown)
 })
 
-beforeEach(() => {
+let store: Awaited<ReturnType<typeof openRealStore>>
+
+beforeEach(async () => {
     stubMatchMedia({ reducedMotion: false })
-    vi.useFakeTimers()
+    store = await openRealStore({ studyFlow: structuredClone(CLASSIC), studyPrefs: { goal: 60 } })
+    await store.saveCourse({ id: "anat", code: "ANAT", name: "Anatomy", color: "#C2571A" })
+    await store.saveItem({ id: "e1", type: "quiz", title: "Brachial plexus quiz", courseId: "anat", date: "2026-10-01", status: "todo" })
+    await store.saveStudySession({ id: "s0", courseId: "anat", itemId: null, startedAt: new Date(2026, 8, 28, 9).getTime(), studyMinutes: 20, roundsDone: 0, note: "", manual: false })
+    /* the IndexedDB stand-in runs on setImmediate, so that one stays real */
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] })
     vi.setSystemTime(T0)
     document.body.innerHTML = '<div id="app"><aside id="side"></aside><div id="page"></div></div>'
-    fake.meta.clear()
-    fake.data.courses = [normalizeCourse({ id: "anat", code: "ANAT", name: "Anatomy", color: "#C2571A" }, 0)]
-    fake.data.items = [normalizeItem({ id: "e1", type: "quiz", title: "Brachial plexus quiz", courseId: "anat", date: "2026-10-01", status: "todo" })]
-    fake.data.study_sessions = [{ id: "s0", courseId: "anat", itemId: null, startedAt: new Date(2026, 8, 28, 9).getTime(), studyMinutes: 20, roundsDone: 0, note: "", manual: false }]
-    fake.data.profile = { id: "me", studyFlow: structuredClone(CLASSIC), studyPrefs: { goal: 60 } }
     Object.assign(ui, { focus: false, focusMusic: false, view: "study", study: { courseId: "anat", itemId: "e1" } })
     ui.hist.undo = null
     Object.assign(api, fakeApi(), { presence: { set: vi.fn(async () => null), clear: vi.fn(async () => null) } })
     resetEngine({ track: track("t1", { title: "Weightless" }), playing: true, device: "MacBook", deviceId: "mac" })
 })
-afterEach(() => {
+afterEach(async () => {
     resetRoom()
     cleanup()
     closeSheet()
@@ -86,9 +67,13 @@ afterEach(() => {
     act(() => notify())
     vi.useRealTimers()
     vi.clearAllMocks()
+    await closeRealStore()
 })
 
-const settle = () => act(async () => { for (let i = 0; i < 20; i++) await Promise.resolve() })
+/* the real store's reads and writes run on setImmediate, so settling waits on a few of those */
+const settle = () => act(async () => { for (let i = 0; i < 60; i++) await new Promise<void>((resolve) => setImmediate(resolve)) })
+/* the session that started last */
+const latest = () => [...store.data.study_sessions].sort((a, b) => a.startedAt - b.startedAt).at(-1)
 /* the run reads the clock, so jump it and let one 250 ms tick redraw, rather than
    stepping through every tick (minutes of them made these the slowest tests) */
 const tickFor = (ms: number) => act(async () => {
@@ -110,7 +95,7 @@ const key = (k: string, target: Element = document.body) => {
 /** The page's pieces: the Study page's cards, the dock and the focus screen. */
 const page = () => render(<><TimerCards /><StudyDock /><Focus /></>, { container: document.getElementById("page")! })
 async function begin(flow: Flow = CLASSIC) {
-    fake.data.profile = { ...fake.data.profile, studyFlow: structuredClone(flow) }
+    await store.saveProfile({ studyFlow: structuredClone(flow) })
     page()
     fireEvent.click(screen.getByRole("button", { name: "Start focus" }))
     await settle()
@@ -145,12 +130,12 @@ describe("starting", () => {
 
     it("shows the course with no item, a deleted course as none, and no goal without one", async () => {
         ui.study = { courseId: "anat", itemId: null }
-        fake.data.profile = { id: "me", studyFlow: structuredClone(CLASSIC) }
+        await store.saveProfile({ studyPrefs: { goal: 0 } })
         await begin()
         expect(stage().getByText("ANAT").parentElement!.textContent).toBe("ANAT")
         expect(stage().queryByRole("meter")).toBeNull()
         expect(stage().queryByText(/today$/)).toBeNull()
-        fake.data.courses = []
+        await store.deleteCourse("anat")
         act(() => notify())
         expect(stage().getByText("No course")).toBeTruthy()
     })
@@ -208,7 +193,7 @@ describe("the run on the focus screen", () => {
         fireEvent.click(stage().getByRole("button", { name: "Stop & log" }))
         await settle()
         expect(focus.active()).toBe(false)
-        expect(fake.data.study_sessions.at(-1)).toMatchObject({ courseId: "anat", itemId: "e1", studyMinutes: 12, startedAt: T0 })
+        expect(latest()).toMatchObject({ courseId: "anat", itemId: "e1", studyMinutes: 12, startedAt: T0 })
         expect(ui).toMatchObject({ focus: false, view: "study" })
         expect(screenEl()).toBeNull()
         expect(dock()).toBeNull()
@@ -221,7 +206,7 @@ describe("the run on the focus screen", () => {
         expect(ui.view).toBe("week")
         await tickFor(61_000)
         await settle()
-        expect(fake.data.study_sessions.at(-1)).toMatchObject({ studyMinutes: 1, roundsDone: 1 })
+        expect(latest()).toMatchObject({ studyMinutes: 1, roundsDone: 1 })
         expect(ui).toMatchObject({ focus: false, view: "study" })
         expect(dock()).toBeNull()
     })
@@ -411,15 +396,15 @@ describe("motion", () => {
 
 describe("the room chat in music mode", () => {
     const at = T0
-    const roomView = {
+    const roomView = () => ({
         room: { id: "room00000001", hostId: "host", endedAt: null, feed: [], run: { flow: CLASSIC, startedAt: at, pausedAt: null, pausedMs: 0, skippedMs: 0, skippedStudyMs: 0 } },
-        members: ["host", "me"].map((userId) => ({ userId, username: userId, name: userId.toUpperCase(), state: "in", joinedAt: at, joinedStudyMs: 0, earlierMs: 0, leftAt: null, courseLabel: "", away: false })),
+        members: ["host", store.data.profile!.id].map((userId) => ({ userId, username: userId, name: userId.toUpperCase(), state: "in", joinedAt: at, joinedStudyMs: 0, earlierMs: 0, leftAt: null, courseLabel: "", away: false })),
         tag: "1.0", now: at,
-    }
+    })
 
     it("shows the room's chat beside the music, with the messages in it", async () => {
         Object.assign(api, { rooms: {
-            join: vi.fn(async () => roomView), get: vi.fn(async () => null), leave: vi.fn(async () => null), clock: vi.fn(), invite: vi.fn(), label: vi.fn(), say: vi.fn(),
+            join: vi.fn(async () => roomView()), get: vi.fn(async () => null), leave: vi.fn(async () => null), clock: vi.fn(), invite: vi.fn(), label: vi.fn(), say: vi.fn(),
             messages: vi.fn(async () => ({ messages: [{ id: 1, userId: "host", name: "HOST", body: "Ready when you are", at }] })),
         } })
         page()
