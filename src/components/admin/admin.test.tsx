@@ -14,7 +14,8 @@ const admin = vi.hoisted(() => ({
     errors: vi.fn(), audit: vi.fn(), traffic: vi.fn(), health: vi.fn(), announcement: vi.fn(), announce: vi.fn(), unannounce: vi.fn(),
     maintenance: vi.fn(), setMaintenance: vi.fn(),
 }))
-vi.mock("@/core/api", async (orig) => ({ ...(await orig<typeof import("@/core/api")>()), api: { admin } }))
+const studyAi = vi.hoisted(() => ({ admin: vi.fn(), setCaps: vi.fn() }))
+vi.mock("@/core/api", async (orig) => ({ ...(await orig<typeof import("@/core/api")>()), api: { admin, studyAi } }))
 
 import { SideNav } from "@/components/side-nav"
 import { AdminPage } from "./admin-page"
@@ -165,6 +166,18 @@ describe("the Admin page", () => {
         await waitFor(() => expect(admin.setMaintenance).toHaveBeenCalledWith(["spotify"], "Back by 9 pm."))
         expect(await screen.findByText(/On now: Music/)).toBeTruthy()
         expect(toast).toHaveBeenCalledWith(expect.stringMatching(/5 minutes/))
+    })
+
+    it("shows the Study AI ceiling as covering reads and cards, with neurons by kind", async () => {
+        const day = { day: "2026-12-11", neurons: 900, generations: 2, byProvider: { workers: 2 }, byKind: { reads: 300, cards: 600 } }
+        studyAi.admin.mockResolvedValue({ today: { ...day, ceiling: 4000 }, last14: [day], caps: { perUser: 3, extraMax: 2, ceiling: 4000 } })
+        render(<AdminPage />)
+        fireEvent.click(screen.getByRole("tab", { name: "Study AI" }))
+        expect(await screen.findByText(/By kind: reads 300, cards 600/)).toBeTruthy()
+        expect(screen.getByText(/By provider: workers 2/)).toBeTruthy()
+        expect(screen.getByText(/Import with AI reads and Generate here together/)).toBeTruthy()
+        expect(screen.getByText(/Import with AI and Generate here together/)).toBeTruthy()
+        expect(screen.queryByText(/for all study AI/)).toBeNull()
     })
 
     it("says when nothing is in maintenance, and why a save was refused", async () => {

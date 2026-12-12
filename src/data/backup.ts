@@ -5,6 +5,8 @@
 import { statusLabel, tmeta } from "@/core/model"
 import type { Achievement, Course, Item, Mark, Profile, Quote, SharedCourse, SharedItem, Space, SpacePref, StudySession } from "./types"
 import type { Card, CardReview, CardState, Deck } from "@/core/types"
+import { KINDS, KIND_LIST, type Kind } from "@/core/kinds"
+import type { Rows } from "@/core/db"
 import type { EffectiveCourse, EffectiveItem } from "./effective"
 
 /** What a backup reads of the store. */
@@ -42,6 +44,11 @@ export interface SpaceBackup {
     prefs: SpacePref | null
 }
 
+/** The kinds that are yours alone, each under the key its description gives (src/core/kinds.ts). */
+export type PersonalBackup = {
+    [K in Kind as (typeof KINDS)[K]["backup"] extends { section: "personal" } ? (typeof KINDS)[K]["backup"]["key"] : never]: Rows[K][]
+}
+
 /** The bump when the shape below changes; 1 was the store dumped as it was. */
 export const BACKUP_FORMAT = 2
 
@@ -56,8 +63,8 @@ export function backupFile(d: BackupSource, pending: unknown[], conflicts: unkno
         courses: d.shared_courses.filter((c) => c.scope === s.scope),
         items: d.shared_items.filter((it) => it.scope === s.scope),
         removedItems: d.removed_items.filter((it) => it.scope === s.scope),
-        marks: d.marks.filter((m) => m.spaceId === s.id),
-        prefs: d.space_prefs.find((p) => p.spaceId === s.id) ?? null,
+        [KINDS.marks.backup.key]: d.marks.filter((m) => m.spaceId === s.id),
+        [KINDS.space_prefs.backup.key]: d.space_prefs.find((p) => p.spaceId === s.id) ?? null,
     })
     return {
         app: "Term",
@@ -65,10 +72,8 @@ export function backupFile(d: BackupSource, pending: unknown[], conflicts: unkno
         exportedAt: exportedAt.toISOString(),
         account: d.profile ? { id: d.profile.id, username: d.profile.username, displayName: d.profile.displayName } : null,
         settings: d.profile,
-        personal: {
-            courses: d.courses, items: d.items, quotes: d.quotes, studySessions: d.study_sessions, achievements: d.achievements,
-            decks: d.decks ?? [], cards: d.cards ?? [], cardState: d.card_state ?? [], cardReviews: d.card_reviews ?? [],
-        },
+        /* each kind that is yours alone, under the key its description gives (src/core/kinds.ts) */
+        personal: Object.fromEntries(KIND_LIST.filter((k) => KINDS[k].backup.section === "personal").map((k) => [KINDS[k].backup.key, d[k] ?? []])) as unknown as PersonalBackup,
         classes: d.spaces.filter((s) => s.kind === "class").map(space),
         projects: d.spaces.filter((s) => s.kind === "project").map(space),
         pending,

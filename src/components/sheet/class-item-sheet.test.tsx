@@ -98,6 +98,32 @@ describe("a class item, for an editor", () => {
         await waitFor(() => expect(fake.store.saveShared).toHaveBeenCalledWith("shared_items", expect.objectContaining({ scope: WEB, id: "a1", weight: 25 })))
     })
 
+    it("refuses an end time not after the start, and says Ends before it starts", async () => {
+        fake.data.shared_items = [{ ...row(), start: "10:00", end: "11:00" }]
+        render(<ClassItemSheet itemKey={KEY} />)
+        const end = screen.getByRole("combobox", { name: "End time" })
+        fireEvent.focus(end)
+        fireEvent.change(end, { target: { value: "09:00" } })
+        fireEvent.blur(end)
+        expect(screen.getByText("Ends before it starts")).toBeTruthy()
+        expect(end.getAttribute("aria-invalid")).toBe("true")
+        await new Promise((r) => setTimeout(r, 50))
+        expect(fake.store.saveShared).not.toHaveBeenCalled()
+        /* an end equal to the start is refused too */
+        fireEvent.focus(end)
+        fireEvent.change(end, { target: { value: "10:00" } })
+        fireEvent.blur(end)
+        expect(screen.getByText("Ends before it starts")).toBeTruthy()
+        await new Promise((r) => setTimeout(r, 50))
+        expect(fake.store.saveShared).not.toHaveBeenCalled()
+        /* a later end is taken, and the warning goes */
+        fireEvent.focus(end)
+        fireEvent.change(end, { target: { value: "12:00" } })
+        fireEvent.blur(end)
+        expect(screen.queryByText("Ends before it starts")).toBeNull()
+        await waitFor(() => expect(fake.store.saveShared).toHaveBeenCalledWith("shared_items", expect.objectContaining({ id: "a1", end: "12:00" })))
+    })
+
     it("deletes it for everyone, after asking", async () => {
         render(<ClassItemSheet itemKey={KEY} />)
         fireEvent.click(screen.getByRole("button", { name: "Delete for everyone" }))

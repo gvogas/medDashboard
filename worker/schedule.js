@@ -8,7 +8,7 @@
 // one-page timetable (test/fixtures/timetable.html as a PDF): 778 tokens in, 1,353 out with
 // the thinking, 117 neurons.
 // A screenshot arrives as a JPEG or PNG made smaller in the browser and goes to the vision
-// model (VISION_MODEL). Both count against the same daily reads as outlines (limitOutline).
+// model (VISION_MODEL). Both count against the same daily reads as outlines (the AI allowance, allowance.js).
 
 import { HttpError } from './http.js';
 import { DAYS, KINDS, askModel, cleanClasses, cleanCode, cleanTime, clip, dayIndex } from './outline.js';
@@ -181,11 +181,11 @@ const pictureMessage = (bytes, type, text) => ({ role: 'user', content: [
  * second claim) and of its one deadline. A spent allowance (429) or the deadline (504) is not
  * retried.
  */
-async function askPicture(ai, { bytes, claim, deadline }, rules, schema, user, clean) {
+async function askPicture(ai, { bytes, claim, usage, deadline }, rules, schema, user, clean) {
   if (bytes.byteLength > MAX_IMAGE_BYTES) throw new HttpError(413, { error: 'too_large' });
   const timeoutMs = timeLeft(deadline);
   if (claim) await claim();
-  const ask = (input, what, ms) => askJson(ai, VISION_MODEL, { ...input, max_tokens: VISION_TOKENS, temperature: 0 }, clean, what, { timeoutMs: ms });
+  const ask = (input, what, ms) => askJson(ai, VISION_MODEL, { ...input, max_tokens: VISION_TOKENS, temperature: 0 }, clean, what, { timeoutMs: ms, onUsage: (u) => usage?.add(VISION_MODEL, u) });
   const started = Date.now();
   try {
     return await ask({ messages: [{ role: 'system', content: rules.join(' ') }, user], response_format: { type: 'json_schema', json_schema: schema } }, 'schedule', timeoutMs);

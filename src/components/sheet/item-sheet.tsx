@@ -7,9 +7,8 @@
 import { useEffect, useId, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
 import { baseOf, heldOn, isComplete, isOpen, isTest, normalizeItem, normalizePrefs, statusesFor, tmeta, typeList } from "@/core/model"
-import { shortDate, today, DOW } from "@/core/dates"
+import { today, DOW } from "@/core/dates"
 import * as store from "@/core/store"
-import { repeatEnds } from "@/core/school"
 import { GRADABLE } from "@/core/grades"
 import { fillTopics, prepLabel, prepPace } from "@/core/prep"
 import { schoolCal, termStart } from "@/data/query"
@@ -19,7 +18,7 @@ import { studiedFor } from "@/data/study"
 import { useUi } from "@/data/ui"
 import { closeSheet, onRequestClose, requestCloseSheet, updateDraft } from "@/data/overlay"
 import { openGenerate, prepStart } from "@/data/cards"
-import { busyDays, celebrate, chainReview, countdown, deriveEdit, editNow, flush, REPEAT_CHOICES, REPEATS, typeInto, untilLabel, useItemView, type ItemField } from "@/data/item-edit"
+import { busyDays, celebrate, chainReview, countdown, deriveEdit, editNow, flush, REPEATS, typeInto, useItemView, type ItemField } from "@/data/item-edit"
 import { deleteItem, openCourse } from "@/data/actions"
 import { courseByKey, keyOf } from "@/data/effective"
 import { itemCourseKey, keyedItems, placeCourse } from "@/data/refs"
@@ -29,17 +28,16 @@ import { toast } from "@/data/toast"
 import { accent, StatusChip } from "@/components/views/bits"
 import type { Item } from "@/data/types"
 import {
-    AddButton, Button, Checkbox, Chips, DateInput, IconButton, NumberInput, Prop, Props, QUIET, Section, Segmented, Select,
+    AddButton, Button, Checkbox, Chips, IconButton, NumberInput, Prop, Props, QUIET, Section, Segmented, Select,
     SheetBody, SheetFoot, SheetHead, TextArea, TextInput, TitleArea,
 } from "./fields"
 import { useFlushOnClose } from "./gate"
 import { TimeField } from "./time-field"
 import { DatePicker } from "./date-picker"
 import { ICONS } from "./prop-icons"
-import { Checklist, Links } from "./item-parts"
+import { Checklist, fillMessage, Links, RepeatProp, StudyPlan } from "./item-parts"
 import { ShareItem } from "./share-item"
 import { WeightProp } from "./grade-setup"
-import { CHECKLIST_MAX } from "@/core/shared"
 import { studyPlan } from "@/core/study-plan"
 
 /** Fields saved once typing pauses; the rest save at once. */
@@ -93,7 +91,6 @@ export function ItemSheet({ id, draft }: { id?: string; draft?: Item }) {
     const m = tmeta(it.type)
     const c = courseOf(itemCourseKey(it))
     const cal = schoolCal()
-    const ends = repeatEnds(cal, it.date)
 
     /** An edit to a field, with what it brings along; `from` is what was pressed, for the show. */
     const set = (field: ItemField, value: unknown, from?: Element) => {
@@ -216,25 +213,7 @@ export function ItemSheet({ id, draft }: { id?: string; draft?: Item }) {
                         <span className="flex"><Segmented label="Status" value={it.status} options={statuses} onChange={(v, el) => set("status", v, el)} /></span>
                     </Prop>
 
-                    {REPEATS.includes(it.type) && (
-                        <Prop icon={ICONS.repeat} label="Repeat" top>
-                            <div className="flex flex-col items-start gap-2">
-                                <Segmented label="Repeat" value={it.recur === "weekly" ? "weekly" : "once"} options={REPEAT_CHOICES} onChange={(v) => set("recur", v === "weekly")} />
-                                {it.recur === "weekly" && (
-                                    <span className="flex items-center gap-1.5 text-[13px] text-ink-2">
-                                        <label htmlFor={f + "until"}>Until</label>
-                                        {ends.length
-                                            ? <Select id={f + "until"} className={cn(QUIET, "w-auto")} value={it.recurUntil ?? ""} onChange={(e) => set("recurUntil", e.target.value)}>
-                                                {ends.map((x) => <option key={x.end} value={x.end}>{untilLabel(x)}</option>)}
-                                                {it.recurUntil && !ends.some((x) => x.end === it.recurUntil) && <option value={it.recurUntil}>{shortDate(it.recurUntil)}</option>}
-                                                <option value="">no end</option>
-                                            </Select>
-                                            : <DateInput id={f + "until"} className={cn(QUIET, "w-auto")} value={it.recurUntil ?? ""} onChange={(e) => set("recurUntil", e.target.value)} />}
-                                    </span>
-                                )}
-                            </div>
-                        </Prop>
-                    )}
+                    {REPEATS.includes(it.type) && <RepeatProp item={it} f={f} set={set} />}
 
                     {it.type === "office" && (
                         <Prop icon={ICONS.dept} label="Dept" htmlFor={f + "dept"}>
@@ -277,29 +256,13 @@ export function ItemSheet({ id, draft }: { id?: string; draft?: Item }) {
                         fill={!isNew && test && lectures ? () => {
                             const r = fillTopics({ ...it, courseId: itemCourseKey(it) }, c, keyedItems(items), termStart(), schoolCal())
                             if (r.added) void editNow(it.id, { checklist: r.checklist })
-                            setFillNote(r.added
-                                ? "Added " + r.added + " lecture" + (r.added === 1 ? "" : "s") + "." + (r.left ? " " + r.left + " more did not fit under the " + CHECKLIST_MAX + "-step limit." : "")
-                                : r.left ? "The list is full: " + CHECKLIST_MAX + " steps is the most an item can hold." : "Every lecture before this " + m.label.toLowerCase() + " is already listed.")
+                            setFillNote(fillMessage(r, m.label.toLowerCase()))
                         } : null}
                         fillNote={fillNote}
                     />
                 )}
 
-                {plan && plan.days.length > 0 && (
-                    <Section title="Study plan" note={plan.days.length + " day" + (plan.days.length === 1 ? "" : "s") + " to go"}>
-                        <ol className="flex flex-col gap-1 text-[13px]">
-                            {plan.days.map((d) => (
-                                <li key={d.date} className="flex gap-2">
-                                    <span className="w-24 flex-none text-ink-2">{shortDate(d.date)}</span>
-                                    <span>{d.topics.join("; ")}</span>
-                                </li>
-                            ))}
-                        </ol>
-                    </Section>
-                )}
-                {plan && plan.noStudyDays && (
-                    <p className="text-[13px] text-ink-2">No study day is left before this exam. The open topics need today.</p>
-                )}
+                <StudyPlan plan={plan} />
 
                 {show.notes && (
                     /* a new item going to the class for everyone takes its notes into the class's, which every member reads (decision Q9b) */

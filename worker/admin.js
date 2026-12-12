@@ -17,7 +17,7 @@ import { deleteAccountStmts } from './leaving.js';
 import { DAY_MS } from './time.js';
 import { MESSAGE_MAX } from '../src/core/shared.ts';
 import { GRANT_MAX, XP_BONUS_MAX } from '../src/core/buddy-rules.ts';
-import { dayOf } from './buddy.js';
+import { dayOf, grantStmt } from './ledger.js';
 
 /* The newest file in migrations/; a test keeps it in step. */
 export const LATEST_MIGRATION = '0013_leaderboard_indexes.sql';
@@ -250,8 +250,7 @@ export const adminRoutes = [
       ...(xp !== null ? [add
         ? env.DB.prepare('UPDATE buddy_settings SET xp_bonus = MIN(?, xp_bonus + ?) WHERE user_id = ?').bind(XP_BONUS_MAX, xp, user.id)
         : env.DB.prepare('UPDATE buddy_settings SET xp_bonus = ? WHERE user_id = ?').bind(xp, user.id)] : []),
-      ...(coins !== null ? [env.DB.prepare("INSERT INTO buddy_ledger (user_id, source, kind, amount, day, at) VALUES (?, ?, 'earn', ?, ?, ?)")
-        .bind(user.id, `admin:${now}:${crypto.randomUUID().slice(0, 8)}`, coins, dayOf(now, tz), now)] : []),
+      ...(coins !== null ? [grantStmt(env.DB, user.id, coins, dayOf(now, tz), now)] : []),
       audit(env.DB, admin, 'grant', user.username, detail, now),
     ]);
     return done();

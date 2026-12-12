@@ -3,14 +3,15 @@ import { requireUser, requireSession, issueSession, sessionCookie, clearCookie, 
 import { verifyPassword, normalizeUsername } from './password.js';
 import { claimAttempt, recordSuccess, WARN_LEFT } from './throttle.js';
 import { captchaSiteKey, passesCaptcha } from './captcha.js';
-import { giveBackOutline, limitLogin, limitOutline, readsLeft } from './limits.js';
+import { limitLogin } from './limits.js';
+import { openAllowance, usesLeft } from './allowance.js';
 import { readOutline, cleanCode, MAX_BYTES } from './outline.js';
 import { readSchool } from './school.js';
 import { readSchedule } from './schedule.js';
 import { listParam, cleanTerm, TIMEOUT_MS } from './ai.js';
 import { validateProfile, validateCourse, validateItem, validateQuote, validateStudySession, validateAchievement, validateDeck, validateCard, validateCardState, validateCardReview, validateId, validateSharedCourse, validateSharedItem, validateChanged, DATE } from './validate.js';
 import { getUserForLogin, getProfile, updateProfile, getRow, upsertRow, deleteRow, syncPageV3, V3_KINDS, V4_KINDS, parseCursor, bumpPasswordGen, saveSpotifyTokens, deleteSpotifyTokens, getShared, upsertShared, deleteShared, memberTaskWrite } from './db.js';
-import { parseScope, roleOf, scopeOf } from './access.js';
+import { parseScope, roleOf, scopeOf, sharedWrite } from './access.js';
 import * as spotify from './spotify.js';
 import { feedState, renewFeed, stopFeed, serveFeed } from './calendar.js';
 import { leaderboard, setJoined } from './leaderboard.js';
@@ -97,8 +98,6 @@ async function sharedRoute(request, env, spaceId, table, id) {
   if (!space || (table === 'courses' && space.kind !== 'class')) throw new HttpError(404, { error: 'not_found' });
   return { userId, space, scope: scopeOf(space.kind, spaceId) };
 }
-/* The class's one course and the project's 'project' item are made with the space and live as long as it does. */
-const madeWithSpace = (table, id) => table === 'courses' || id === 'project';
 
 async function readShared({ request, env, params: [spaceId, table, id] }) {
   const { userId, scope } = await sharedRoute(request, env, spaceId, table, id);
@@ -113,20 +112,14 @@ async function putShared({ request, env, params: [spaceId, table, id] }) {
   const fields = table === 'courses' ? validateSharedCourse(body) : validateSharedItem(body, space.kind, id);
   const changed = validateChanged(body, table === 'courses' ? 'courses' : space.kind);
   const revision = revisionOf(request);
-  if (space.archived) throw new HttpError(403, { error: 'archived' });
-  if (space.role === 'member') {
-    if (space.kind !== 'project' || table !== 'items') throw new HttpError(403, { error: 'forbidden' });
-    return json(await memberTaskWrite(env.DB, scope, userId, id, fields, { changed }));
-  }
-  if (revision === 0 && madeWithSpace(table, id)) throw new HttpError(403, { error: 'forbidden' });
+  if (sharedWrite(space, table, id, 'put', revision) === 'memberTask') return json(await memberTaskWrite(env.DB, scope, userId, id, fields, { changed }));
   return json(await upsertShared(env.DB, table, scope, userId, id, fields, { revision, changed }));
 }
 
 async function removeShared({ request, env, params: [spaceId, table, id] }) {
   const { userId, space, scope } = await sharedRoute(request, env, spaceId, table, id);
   const revision = revisionOf(request);
-  if (space.archived) throw new HttpError(403, { error: 'archived' });
-  if (space.role === 'member' || madeWithSpace(table, id)) throw new HttpError(403, { error: 'forbidden' });
+  sharedWrite(space, table, id, 'delete', revision);
   if (!(await deleteShared(env.DB, table, scope, userId, id, Date.now(), revision))) throw new HttpError(404, { error: 'not_found' });
   return new Response(null, { status: 204 });
 }
@@ -203,23 +196,20 @@ async function spotifyCallback({ request, env, url }) {
    schedule. The body is the file; ?name= is its file name and ?today= / ?termStart= help the
    model place "Week 3" on a date; ?terms= (the school's semesters, "|"-separated) and ?codes=
    (your course codes, ","-separated) let it name them as the app does. All three count toward
-   the same daily reads. */
+   the same daily reads, through the AI allowance (allowance.js). */
 /** The semesters and course codes sent with a read, cleaned as the readers' own answers are. */
 export const knownParams = (params) => ({
   terms: listParam(params.get('terms'), '|', 6, 40).map(cleanTerm).filter(Boolean),
   codes: listParam(params.get('codes'), ',', 30, 24).map(cleanCode).filter(Boolean),
 });
 
-/* Failures where the model never answered (or the read ran out of time): the read is given
-   back, so trying again does not spend the day's reads on Cloudflare's trouble. */
-const GIVEN_BACK = new Set(['outline_quota', 'outline_unavailable', 'ai_timeout']);
-
 const aiRead = (read, what) => async ({ request, env, url }) => {
   /* one deadline for the read once the upload is in: the conversion, the model and its retry (t0 times the log line) */
   const t0 = Date.now();
   const userId = await requireUser(request, env);
+  const ticket = await openAllowance(env, userId, 'reads');
   const type = request.headers.get('content-type') || '';
-  let claimed = null, given = false, size = 0;
+  let given = false, size = 0;
   try {
     const bytes = await readBytes(request, MAX_BYTES);
     /* the deadline starts once the upload is in: a slow upload must not time the model out and be given back (audit S4) */
@@ -227,15 +217,17 @@ const aiRead = (read, what) => async ({ request, env, url }) => {
     size = bytes.byteLength;
     if (!size) throw new HttpError(400, { error: 'invalid', field: 'body' });
     const date = (key) => (DATE.test(url.searchParams.get(key) || '') ? url.searchParams.get(key) : null);
-    return json(await read(env.AI, {
+    const answer = await read(env.AI, {
       bytes, type, name: (url.searchParams.get('name') || what).slice(0, 120),
       today: date('today') || new Date().toISOString().slice(0, 10), termStart: date('termStart'),
-      claim: async () => { claimed = await limitOutline(env, userId); },
+      claim: ticket.claim, usage: ticket.usage,
       deadline,
       /* a screenshot's grid as the browser found it (schedule.js parseGrid); the other reads ignore it */
       grid: url.searchParams.get('grid') || '',
       ...knownParams(url.searchParams),
-    }));
+    });
+    await ticket.done();
+    return json(answer);
   } catch (e) {
     /* Every failed read goes in the error log (Admin → Errors), the expected ones too: the
        code the person saw, the kind of file, how long it took and, for an answer that could
@@ -243,7 +235,7 @@ const aiRead = (read, what) => async ({ request, env, url }) => {
     const known = e instanceof HttpError;
     const code = known ? e.body?.error || 'error' : 'outline_unavailable';
     if (!known) console.error(what + ':', e?.message || e);
-    if (claimed && GIVEN_BACK.has(code)) given = await giveBackOutline(env, userId, claimed).catch(() => false);
+    given = await ticket.failed(code);
     const message = [code, what, (type.split(';')[0] || 'no type') + ' ' + size + ' bytes', (Date.now() - t0) + ' ms',
       given ? 'read given back' : '', known ? e.detail : messageOf(e)].filter(Boolean).join(' · ');
     await logError(env.DB, { method: request.method, route: routeLabel(url.pathname, routes), status: known ? e.status : 503, message, userId });
@@ -256,7 +248,7 @@ const routes = [
   ['POST', /^\/api\/outline$/, aiRead(readOutline, 'outline')],
   ['POST', /^\/api\/school-calendar$/, aiRead(readSchool, 'calendar')],
   ['POST', /^\/api\/ai\/schedule$/, aiRead(readSchedule, 'schedule')],
-  ['GET', /^\/api\/ai\/reads$/, async ({ request, env }) => json(await readsLeft(env.DB, await requireUser(request, env)))],
+  ['GET', /^\/api\/ai\/reads$/, async ({ request, env }) => json(await usesLeft(env.DB, await requireUser(request, env), 'reads'))],
   // Username + password. Accounts are created with `npm run user:add`.
   ['POST', /^\/api\/login$/, async ({ request, env, url }) => {
     await limitLogin(request, env);

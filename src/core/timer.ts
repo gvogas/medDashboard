@@ -1,6 +1,6 @@
 // The study timer's clock: where a run is in its flow, from timestamps alone. No DOM
 // and no ticking counter, so a sleeping phone or a throttled tab comes back right, and
-// a reload resumes the run. The run record is kept on this device (run.ts).
+// a reload resumes the run. The kept run is on this device (run.ts, kept-run.ts).
 //
 // run = { flow, startedAt, pausedAt, pausedMs, skippedMs, skippedStudyMs }
 //   pausedAt        when the current pause began, or null while running

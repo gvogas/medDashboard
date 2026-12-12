@@ -1,7 +1,8 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { indexedDB, IDBKeyRange } from 'fake-indexeddb';
-import { openDb, deleteDb } from '../src/core/db.ts';
+import { openDb, deleteDb, STORES } from '../src/core/db.ts';
+import { KIND_LIST, SHARED } from '../src/core/kinds.ts';
 globalThis.indexedDB = indexedDB;
 globalThis.IDBKeyRange = IDBKeyRange;
 const storage = new Map();
@@ -555,7 +556,8 @@ test('version 7 upgrade adds the flashcard stores and forgets the cursors, so th
  });
  await first.open(user);
  assert.equal(await first.meta.get('cursors'), undefined);
- assert.deepEqual([first.data.decks, first.data.cards, first.data.card_state, first.data.card_reviews, first.data.shared_decks], [[], [], [], [], []]);
+ for (const kind of ['decks', 'cards', 'card_state', 'card_reviews']) assert.deepEqual(first.data[kind], [], kind);
+ assert.deepEqual(first.data.shared_decks, []);
 });
 
 test('decks and cards save offline; deleting a deck takes its cards and your schedule for them, and queues one delete', async () => {
@@ -625,4 +627,87 @@ test('two tabs: an old tab that keeps the database open blocks the upgrade with 
  await first.open(user);
  assert.deepEqual((await first.pending()).map((op) => op.key), ['items:a']);
  assert.deepEqual(first.data.items.map((i) => i.title), ['Typed in the old tab']);
+});
+
+/* The kept run, through two real connections on one user: the tab that acts is stale, the other moved the run on. */
+const keptRun = await import('../src/core/kept-run.ts');
+const RUN_T0 = 1_700_000_000_000, RUN_MIN = 60_000;
+const RUN_FLOW = { steps: [['study', 5], ['break', 1]], rounds: 1 };
+const soloRun = (over = {}) => ({ flow: RUN_FLOW, startedAt: RUN_T0, pausedAt: null, pausedMs: 0, skippedMs: 0, skippedStudyMs: 0, id: 'run-1', courseId: 'c', itemId: null, ...over });
+async function twoTabs(kept) {
+ const user = p(); await first.open(user); await second.open(user);
+ await second.meta.set('studyRun', kept);
+ return { stale: keptRun.slotOf(first.meta), other: keptRun.slotOf(second.meta) };
+}
+
+test("a stale tab's skip applies to the paused kept run and stays paused", async () => {
+ const { stale } = await twoTabs(soloRun({ pausedAt: RUN_T0 + 2 * RUN_MIN }));
+ const result = await keptRun.act(stale, soloRun(), { type: 'skip' }, RUN_T0 + 3 * RUN_MIN);
+ assert.equal(result.outcome, 'running');
+ assert.equal(result.run.pausedAt, RUN_T0 + 2 * RUN_MIN);
+ assert.equal(result.run.skippedMs, 3 * RUN_MIN);
+ assert.deepEqual(await first.meta.get('studyRun'), result.run);
+});
+test("a stale tab's pause on an already-paused kept run is a no-op", async () => {
+ const kept = soloRun({ pausedAt: RUN_T0 + 2 * RUN_MIN });
+ const { stale } = await twoTabs(kept);
+ const result = await keptRun.act(stale, soloRun(), { type: 'pause' }, RUN_T0 + 4 * RUN_MIN);
+ assert.equal(result.outcome, 'running');
+ assert.equal(result.run.pausedAt, RUN_T0 + 2 * RUN_MIN);
+ assert.deepEqual(await first.meta.get('studyRun'), kept);
+});
+test('settle carries on when the other tab paused and the kept clock is not done', async () => {
+ const { stale } = await twoTabs(soloRun({ pausedAt: RUN_T0 + 2 * RUN_MIN }));
+ const result = await keptRun.settle(stale, soloRun(), true, RUN_T0 + 10 * RUN_MIN);
+ assert.equal(result.outcome, 'carryOn');
+ assert.equal(result.run.pausedAt, RUN_T0 + 2 * RUN_MIN);
+ /* Stop & log is not a natural end: it logs the merged run */
+ const stop = await keptRun.settle(stale, soloRun(), false, RUN_T0 + 10 * RUN_MIN);
+ assert.equal(stop.outcome, 'log');
+ assert.equal(stop.run.pausedAt, RUN_T0 + 2 * RUN_MIN);
+});
+test('act on a run another tab logged returns gone and leaves the kept run empty', async () => {
+ const { stale, other } = await twoTabs(soloRun());
+ await keptRun.clear(other, 'run-1');
+ for (const action of [{ type: 'pause' }, { type: 'resume' }, { type: 'skip' }, { type: 'pick', courseId: 'x', itemId: null }]) {
+  assert.deepEqual(await keptRun.act(stale, soloRun(), action, RUN_T0 + RUN_MIN), { outcome: 'gone' });
+  assert.equal(await first.meta.get('studyRun') ?? null, null);
+ }
+ assert.deepEqual(await keptRun.settle(stale, soloRun(), true, RUN_T0 + 10 * RUN_MIN), { outcome: 'gone' });
+});
+test('a room run keeps its own clock on act and logs on a natural settle; resume on a running run is a no-op', async () => {
+ const room = { id: 'room-1', joinedAt: RUN_T0, joinedStudyMs: 0, earlierMs: 0 };
+ const { stale } = await twoTabs(soloRun({ id: 'r-room-1', room, pausedAt: RUN_T0 + 2 * RUN_MIN }));
+ const local = soloRun({ id: 'r-room-1', room });
+ const acted = await keptRun.act(stale, local, { type: 'pick', courseId: 'x', itemId: 'i' }, RUN_T0 + 3 * RUN_MIN);
+ assert.equal(acted.outcome, 'running');
+ assert.equal(acted.run.pausedAt, null);
+ assert.equal(acted.run.courseId, 'x');
+ const settled = await keptRun.settle(stale, local, true, RUN_T0 + 10 * RUN_MIN);
+ assert.equal(settled.outcome, 'log');
+ assert.equal(settled.run.pausedAt, null);
+ /* resume when the kept run is running changes nothing */
+ const solo = soloRun({ id: 'run-solo' });
+ await second.meta.set('studyRun', solo);
+ const resumed = await keptRun.act(stale, solo, { type: 'resume' }, RUN_T0 + 4 * RUN_MIN);
+ assert.deepEqual(resumed, { outcome: 'running', run: solo });
+});
+test('a new run started in the other tab returns replaced', async () => {
+ const newer = soloRun({ id: 'run-2', startedAt: RUN_T0 + 20 * RUN_MIN });
+ const { stale } = await twoTabs(newer);
+ const result = await keptRun.act(stale, soloRun(), { type: 'pause' }, RUN_T0 + 21 * RUN_MIN);
+ assert.deepEqual(result, { outcome: 'replaced', run: newer });
+ assert.deepEqual(await first.meta.get('studyRun'), newer);
+ /* clear only clears the run it was given */
+ await keptRun.clear(stale, 'run-1');
+ assert.deepEqual(await first.meta.get('studyRun'), newer);
+});
+
+test('a fresh open creates a store for every kind and shared store, and every kind has its list in data', async () => {
+ const user = p(); await first.open(user);
+ const db = await openDb(`rounds:${user.id}`);
+ for (const kind of KIND_LIST) { assert.deepEqual(await db.all(kind), [], kind); assert.deepEqual(first.data[kind], [], kind); }
+ for (const store of Object.keys(SHARED)) { assert.deepEqual(await db.all(store), [], store); assert.deepEqual(first.data[store], [], store); }
+ assert.ok(KIND_LIST.every((k) => STORES.includes(k)));
+ db.close();
 });
