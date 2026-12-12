@@ -7,6 +7,8 @@
 import * as store from "@/core/store"
 import { data } from "@/core/store"
 import * as timer from "@/core/timer"
+import * as kept from "@/core/kept-run"
+import type { RoomLink, StoredRun, RunAction } from "@/core/kept-run"
 import { uid } from "@/core/model"
 import { refOf } from "./refs"
 import type { Flow, StepKind } from "./types"
@@ -15,16 +17,13 @@ import { toast, TOAST_LONG_MS } from "./toast"
 import * as sync from "@/core/sync"
 import { activeBuddy, gainSince } from "./buddy"
 
-/** A run's place in a room: the room, when you first joined (on this device's clock), the room's
-    study time when you last joined, and what earlier stints in it came to. */
-export interface RoomLink { id: string; joinedAt: number; joinedStudyMs: number; earlierMs: number }
-/** timer.start() plus what the run is logged against. */
-export interface StoredRun extends timer.Run { id: string; courseId: string | null; itemId: string | null; room?: RoomLink }
+export type { RoomLink, StoredRun }
 /** What read() gives: the timer's state and what the run is logged against. */
 export interface RunRead extends timer.RunState { courseId: string | null; itemId: string | null; flow: Flow; startedAt: number; room: RoomLink | null }
 export type RunEvent = "tick" | "step" | "start" | "end"
 
-const KEY = "studyRun"
+/* store.meta is looked up on use, so a test that mocks the store without it still loads this module */
+const slot = kept.slotOf({ get: (key) => store.meta.get(key), set: (key, value) => store.meta.set(key, value) })
 let run: StoredRun | null = null
 let ticker: ReturnType<typeof setInterval> | null = null, lastStep: string | null = null
 let wake: WakeLockSentinel | null = null, audio: AudioContext | null = null
@@ -53,16 +52,16 @@ export function roomStudyMs(r: Pick<StoredRun, "room"> & timer.Run, now = Date.n
 
 /** On sign-in: resume a run this device was in the middle of. */
 export async function load() {
-    const kept = await store.meta.get(KEY) as StoredRun | null | undefined
-    run = kept && typeof kept.id === "string" && timer.resumable(kept) ? kept : null
-    if (!run) { if (kept) await store.meta.set(KEY, null); return }   /* a damaged run would stop sign-in */
+    const found = await slot.get() as StoredRun | null | undefined
+    run = found && typeof found.id === "string" && timer.resumable(found) ? found : null
+    if (!run) { if (found) await slot.set(null); return }   /* a damaged run would stop sign-in */
     if (timer.read(run).done) { await finish(true); return }
     lastStep = stepKey(run)
     tick()
     ensureTicking()
 }
 
-const save = () => store.meta.set(KEY, run)
+const save = () => slot.set(run)
 const stepKey = (r: StoredRun) => { const s = timer.read(r); return s.round + ":" + s.index }
 
 function ensureTicking() {
@@ -87,9 +86,7 @@ export function prime() {
     fullscreen(true)
 }
 
-const clockOf = (r: timer.Run): timer.Run => ({
-    flow: r.flow, startedAt: r.startedAt, pausedAt: r.pausedAt, pausedMs: r.pausedMs, skippedMs: r.skippedMs, skippedStudyMs: r.skippedStudyMs,
-})
+const { clockOf } = kept
 
 /** Begin a run, after prime() in the Start click; in a room, on the room's clock. */
 export async function begin(flow: Flow, courseId: string, itemId: string | null, room?: { link: RoomLink; clock: timer.Run }) {
@@ -114,30 +111,47 @@ export async function adopt(clock: timer.Run, link: RoomLink) {
     tick()
 }
 
+/** Do `action` on the kept run (kept-run.ts reloads it and saves the result), and take that copy as this tab's.
+    False when the run is not this tab's to carry on: another tab logged it, or started another. */
+async function apply(action: RunAction): Promise<boolean> {
+    const mine = run
+    if (!mine) return false
+    const result = await kept.act(slot, mine, action)
+    if (!run || run.id !== mine.id) return false   /* it ended here while the kept copy was read */
+    if (result.outcome === "gone") {
+        run = null
+        teardown()
+        emit("end")
+        return false
+    }
+    run = result.run
+    if (result.outcome === "replaced") {
+        lastStep = stepKey(run)
+        if (run.pausedAt === null) holdScreen(); else releaseScreen()
+        ensureTicking()
+        emit("start")
+        return false
+    }
+    return true
+}
+
 /** Change what the run is logged against (a room member picks another class mid-run). */
 export async function setPick(courseId: string, itemId: string | null) {
-    if (!run) return
-    run = { ...run, courseId, itemId: itemId || null }
-    await save()
-    emit("tick")
+    if (await apply({ type: "pick", courseId, itemId })) emit("tick")
 }
 
 export async function togglePause() {
     if (!run || run.room) return
-    /* the timer copies the run with its changes, so the id and what it is logged against stay */
-    run = (run.pausedAt === null ? timer.pause(run) : timer.resume(run)) as StoredRun
-    if (run.pausedAt === null) holdScreen(); else releaseScreen()
+    if (!await apply({ type: run.pausedAt === null ? "pause" : "resume" })) return
+    if (run!.pausedAt === null) holdScreen(); else releaseScreen()
     /* a run kept after a failed Stop & log has no ticker (finish stopped it): resumed, it must tick again, or the clock stands still and the run never ends */
     ensureTicking()
-    await save()
     emit("tick")
 }
 
 export async function skip() {
     if (!run || run.room) return
-    run = timer.skip(run) as StoredRun
-    await save()
-    tick()
+    if (await apply({ type: "skip" })) tick()
 }
 
 /** Stop & log: save the study time done so far. */
@@ -151,50 +165,34 @@ function xpToast() {
     sync.syncNow().then(() => gainSince(before)).then((n) => { if (n > 0) toast(`+${n} XP`) }).catch(() => {})
 }
 
-/* the clock's own fields of a run */
-const pick = (r: timer.Run): timer.Run => ({ flow: r.flow, startedAt: r.startedAt, pausedAt: r.pausedAt, pausedMs: r.pausedMs, skippedMs: r.skippedMs, skippedStudyMs: r.skippedStudyMs })
-
-let checking = false
-/* A solo run whose clock here has run out: when another tab of this device kept it paused or skipped and its
-   clock as kept is not done, take that clock and carry on. Logging it now would log it early, and that tab
-   would then find nothing to log (audit T1). True when it carried on. */
-async function carriedOn(): Promise<boolean> {
-    if (!run || run.room || checking) return checking
-    checking = true
-    try {
-        const stored = await store.meta.get(KEY) as StoredRun | null | undefined
-        if (!run || stored?.id !== run.id) return false
-        const clock = { ...run, ...pick(stored) }
-        if (timer.read(clock).done) return false
-        run = clock
-        lastStep = stepKey(run)
-        if (run.pausedAt !== null) releaseScreen()
-        emit("tick")
-        return true
-    } catch {
-        return false
-    } finally {
-        checking = false
-    }
-}
-
-/** Log the run and clear it. `natural`: its clock ran out here (not Stop & log), so the clock another tab kept is checked first. */
-async function finish(natural = false) {
-    if (natural && await carriedOn()) return
-    if (!run) return
-    const ended = run
-    run = null
+function teardown() {
     if (ticker) clearInterval(ticker)
     ticker = null
     releaseScreen()
     fullscreen(false)
-    // Another tab of this device may have logged this run already.
-    let failed = false
+}
+
+/** Log the run and clear it. `natural`: its clock ran out here (not Stop & log), so the clock another tab kept is checked first. */
+async function finish(natural = false) {
+    if (!run) return
+    const ended = run
+    run = null   /* while the kept run is read, no tick ends it twice */
+    let again = false
     try {
-        const stored = await store.meta.get(KEY) as StoredRun | null | undefined
-        if (stored?.id === ended.id) {
+        const settled = await kept.settle(slot, ended, natural)
+        if (settled.outcome === "carryOn") {
+            /* another tab kept it paused or skipped and its clock as kept is not done: take that clock and carry on (audit T1) */
+            run = settled.run
+            lastStep = stepKey(run)
+            if (run.pausedAt !== null) releaseScreen()
+            again = true   /* the run is still there: a tick, not an end */
+            return
+        }
+        teardown()
+        // Another tab of this device may have logged this run already.
+        if (settled.outcome === "log") {
             /* a solo run's clock as kept: another tab of this device may have paused or skipped it since this one read it */
-            const clock = ended.room ? ended : { ...ended, ...pick(stored) }
+            const clock = settled.run
             const s = timer.read(clock)
             const minutes = timer.loggedMinutes({ studyMs: roomStudyMs(clock) })
             /* the session first: if it fails, the kept run is still there on the next load */
@@ -213,18 +211,19 @@ async function finish(natural = false) {
                 /* under a minute: nothing to log, and this says so rather than vanishing */
                 toast("Under a minute, so nothing was logged.")
             }
-            await store.meta.set(KEY, null)
+            await kept.clear(slot, ended.id)
         }
         if (!ended.pausedAt && timer.read(ended).done) chime("done")
     } catch {
-        failed = true
+        again = true
+        teardown()
         /* kept paused where it stopped, so it neither loses nor gains minutes before it is logged; kept in memory too, so Stop & log can be tried again */
-        const kept = ended.pausedAt === null ? { ...ended, ...timer.pause(ended) } : ended
-        run = kept
-        await store.meta.set(KEY, kept).catch(() => {})
+        const paused = ended.pausedAt === null ? { ...ended, ...timer.pause(ended) } : ended
+        run = paused
+        await slot.set(paused).catch(() => {})
         toast("Your study time could not be saved, so the run is kept paused. Try Stop & log again.", { error: true, ms: TOAST_LONG_MS })
     } finally {
-        emit(failed ? "tick" : "end")   /* the page leaves the run behind, unless it is still there to try again */
+        emit(again ? "tick" : "end")   /* the page leaves the run behind, unless it is still there to try again */
     }
 }
 
