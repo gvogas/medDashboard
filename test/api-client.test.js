@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SELF } from 'cloudflare:test';
 import { BASE, signIn } from './helpers.js';
 import { makeSpace } from './spaces.js';
+import { KINDS, KIND_LIST } from '../src/core/kinds.ts';
 
 let client;
 const row = { id: 'i1', title: 'Study', revision: 2 };
@@ -111,15 +112,15 @@ describe('browser API response contracts', () => {
     await expect(client.api.syncV3({ [own]: 0 }, 0)).rejects.toMatchObject({ status: 502 });
     respond({ ...next, changes: [{ scope: own, kind: 'notes', row: saved }] });
     await expect(client.api.syncV3({}, 0)).rejects.toMatchObject({ status: 502 });
-    /* your marks and prefs come only in your own scope */
-    respond({ ...next, changes: [{ scope: web.scope, kind: 'marks', row: saved }] });
-    await expect(client.api.syncV3({}, 0)).rejects.toMatchObject({ status: 502 });
-    /* flashcards (v4): a class's decks and cards come in its scope; your schedule and reviews only in yours */
-    respond({ ...next, changes: [{ scope: web.scope, kind: 'decks', row: { ...saved, title: 'Deck' } }, { scope: web.scope, kind: 'cards', row: saved }] });
-    expect((await client.api.syncV3({}, 0)).changes.map((c) => c.kind)).toEqual(['decks', 'cards']);
+    /* every kind comes in your own scope; in a space's only the kinds with a shared store do (src/core/kinds.ts) */
+    for (const kind of KIND_LIST) {
+      respond({ ...next, changes: [{ scope: own, kind, row: saved }] });
+      expect((await client.api.syncV3({}, 0)).changes.map((c) => c.kind)).toEqual([kind]);
+      respond({ ...next, changes: [{ scope: web.scope, kind, row: saved }] });
+      if (KINDS[kind].shared) expect((await client.api.syncV3({}, 0)).changes.map((c) => c.kind)).toEqual([kind]);
+      else await expect(client.api.syncV3({}, 0)).rejects.toMatchObject({ status: 502 });
+    }
     expect(new URL(fetch.mock.calls.at(-1)[0], BASE).searchParams.get('v')).toBe('4');
-    respond({ ...next, changes: [{ scope: web.scope, kind: 'card_state', row: saved }] });
-    await expect(client.api.syncV3({}, 0)).rejects.toMatchObject({ status: 502 });
     /* the last page's unread count (spec §12): a whole number up to 99; anything else is dropped, the page still syncs */
     expect(next.unread).toBe(0);
     respond({ ...next, unread: 100 });
