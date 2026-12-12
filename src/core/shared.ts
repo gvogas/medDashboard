@@ -54,9 +54,6 @@ export const meaningfulMark = (m: Record<string, unknown>): boolean =>
 export type SharedStore = 'shared_courses' | 'shared_items'
 /** A class's flashcards (Study Buddy, Stage 3): read here; sharing writes them from Stage 7. */
 export type SharedCardStore = 'shared_decks' | 'shared_cards'
-/** Every shared store: wiped and revoked together. */
-export const SHARED_STORES: (SharedStore | SharedCardStore)[] = ['shared_courses', 'shared_items', 'shared_decks', 'shared_cards']
-
 /** The pending key of a shared row: its store, then its scope, then its id. */
 export const sharedKey = (store: SharedStore | SharedCardStore, scope: string, id: string): string => `${store}:${scope}:${id}`
 

@@ -3,6 +3,7 @@ import { api, ApiError, retryDelayMs } from './api.ts';
 import * as store from './store.ts';
 import { untouchedReview } from './reviews.ts';
 import { changedFields, MARK_DEFAULTS, parseKey, TASK_LIMIT } from './shared.ts';
+import { earns, uploadRank } from './kinds.ts';
 import type { PendingOp, Row } from './db.ts';
 import type { Cursor, ServerProfile } from './store.ts';
 import type { SyncState, SyncStatus } from './types.ts';
@@ -27,7 +28,6 @@ export const onUnauthenticated = (fn: () => void): void => { signedOut = fn; };
 let earnedFn: () => unknown = () => {};
 /** The one listener for an upload that carried a study session, an item, a mark or a card review: what the Study Buddy pays for. */
 export const setOnEarned = (fn: () => unknown): void => { earnedFn = fn; };
-const EARNS = /^(study_sessions|items|marks|card_reviews):/;
 function publish() { for (const fn of listeners) fn(status); }
 function state(value: SyncState, message = '') {
   Object.assign(status, { state: value, message, pending: store.pendingCount(), conflicts: store.conflicts.length });
@@ -112,7 +112,7 @@ async function pushAll(cycle: Cycle): Promise<boolean> {
   const operations = await store.pending();
   let earned = false;
   // New courses before items; course deletion after pending item writes.
-  operations.sort((a, b) => rank(a) - rank(b));
+  operations.sort((a, b) => uploadRank(a) - uploadRank(b));
   for (const op of operations) {
     if (!active(cycle)) return false;
     try {
@@ -137,7 +137,7 @@ async function pushAll(cycle: Cycle): Promise<boolean> {
       if (!active(cycle)) return false;
       await store.settleOperation(op, saved);
       tries.delete(op.token);   /* it got through after all */
-      if (EARNS.test(op.key)) earned = true;
+      if (earns(op)) earned = true;
     } catch (e) {
       if (!active(cycle)) return false;
       /* a feature the admins are working on (shared classes): the edit stays pending as it
@@ -157,7 +157,7 @@ async function pushAll(cycle: Cycle): Promise<boolean> {
       } else if (e instanceof ApiError && !STOPS.includes(e.status)) {
         cycle.failed.push(op);
         // Items after a new course may belong to it, cards after a new deck: they wait for it.
-        if (/^((shared_)?courses|decks):/.test(op.key) && op.op === 'put') break;
+        if (uploadRank(op) === 0) break;
       } else throw e;
     }
   }
@@ -189,13 +189,6 @@ async function settleDeferred(cycle: Cycle): Promise<boolean> {
     await store.rejectOperation(op, current, 'This item was removed from the class, or you left it.');
   }
   return active(cycle);
-}
-/* Upload order (spec §6): course and deck puts, then items and cards, then your marks, prefs and
-   card schedules and reviews (a mark on an item made offline needs the item first), then course
-   and deck deletes. */
-function rank(op: PendingOp): number {
-  if (/^((shared_)?courses|decks):/.test(op.key)) return op.op === 'put' ? 0 : 3;
-  return /^(marks|space_prefs|card_state|card_reviews):/.test(op.key) ? 2 : 1;
 }
 /* The account whose member lists this tab holds: until its first complete pull after the
    app opens, `sv` is 0, so every list comes again (a renamed member shows on next open). */

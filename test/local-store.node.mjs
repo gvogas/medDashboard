@@ -1,7 +1,8 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { indexedDB, IDBKeyRange } from 'fake-indexeddb';
-import { openDb, deleteDb } from '../src/core/db.ts';
+import { openDb, deleteDb, STORES } from '../src/core/db.ts';
+import { KIND_LIST, SHARED } from '../src/core/kinds.ts';
 globalThis.indexedDB = indexedDB;
 globalThis.IDBKeyRange = IDBKeyRange;
 const storage = new Map();
@@ -555,7 +556,8 @@ test('version 7 upgrade adds the flashcard stores and forgets the cursors, so th
  });
  await first.open(user);
  assert.equal(await first.meta.get('cursors'), undefined);
- assert.deepEqual([first.data.decks, first.data.cards, first.data.card_state, first.data.card_reviews, first.data.shared_decks], [[], [], [], [], []]);
+ for (const kind of ['decks', 'cards', 'card_state', 'card_reviews']) assert.deepEqual(first.data[kind], [], kind);
+ assert.deepEqual(first.data.shared_decks, []);
 });
 
 test('decks and cards save offline; deleting a deck takes its cards and your schedule for them, and queues one delete', async () => {
@@ -625,4 +627,13 @@ test('two tabs: an old tab that keeps the database open blocks the upgrade with 
  await first.open(user);
  assert.deepEqual((await first.pending()).map((op) => op.key), ['items:a']);
  assert.deepEqual(first.data.items.map((i) => i.title), ['Typed in the old tab']);
+});
+
+test('a fresh open creates a store for every kind and shared store, and every kind has its list in data', async () => {
+ const user = p(); await first.open(user);
+ const db = await openDb(`rounds:${user.id}`);
+ for (const kind of KIND_LIST) { assert.deepEqual(await db.all(kind), [], kind); assert.deepEqual(first.data[kind], [], kind); }
+ for (const store of Object.keys(SHARED)) { assert.deepEqual(await db.all(store), [], store); assert.deepEqual(first.data[store], [], store); }
+ assert.ok(KIND_LIST.every((k) => STORES.includes(k)));
+ db.close();
 });

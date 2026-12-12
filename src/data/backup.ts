@@ -5,6 +5,7 @@
 import { statusLabel, tmeta } from "@/core/model"
 import type { Achievement, Course, Item, Mark, Profile, Quote, SharedCourse, SharedItem, Space, SpacePref, StudySession } from "./types"
 import type { Card, CardReview, CardState, Deck } from "@/core/types"
+import { KINDS, KIND_LIST } from "@/core/kinds"
 import type { EffectiveCourse, EffectiveItem } from "./effective"
 
 /** What a backup reads of the store. */
@@ -65,10 +66,8 @@ export function backupFile(d: BackupSource, pending: unknown[], conflicts: unkno
         exportedAt: exportedAt.toISOString(),
         account: d.profile ? { id: d.profile.id, username: d.profile.username, displayName: d.profile.displayName } : null,
         settings: d.profile,
-        personal: {
-            courses: d.courses, items: d.items, quotes: d.quotes, studySessions: d.study_sessions, achievements: d.achievements,
-            decks: d.decks ?? [], cards: d.cards ?? [], cardState: d.card_state ?? [], cardReviews: d.card_reviews ?? [],
-        },
+        /* each kind that is yours alone, under the key its description gives (src/core/kinds.ts) */
+        personal: Object.fromEntries(KIND_LIST.filter((k) => KINDS[k].backup.section === "personal").map((k) => [KINDS[k].backup.key, d[k] ?? []])),
         classes: d.spaces.filter((s) => s.kind === "class").map(space),
         projects: d.spaces.filter((s) => s.kind === "project").map(space),
         pending,

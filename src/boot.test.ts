@@ -12,7 +12,8 @@ const fake = vi.hoisted(() => ({
 }))
 vi.mock("@/core/store", () => ({ data: {}, subscribe: vi.fn(), pendingCount: () => fake.pending }))
 vi.mock("@/core/sync", () => ({ setOnPulled: vi.fn(), setOnEarned: vi.fn(), onUnauthenticated: (fn: () => void) => { fake.sync.signedOut = fn } }))
-vi.mock("@/core/model", () => ({ useTypePrefs: vi.fn() }))
+/* the real model but its hook: the api reads the record kinds, which hold the normalizers */
+vi.mock("@/core/model", async (original) => ({ ...(await original<object>()), useTypePrefs: vi.fn() }))
 vi.mock("@/bridge", () => ({ notify: vi.fn() }))
 vi.mock("@/data/sidebar", () => ({ setSide: vi.fn(), sideOpen: () => false, watchSidebar: vi.fn() }))
 vi.mock("@/data/item-edit", () => ({ flush: vi.fn() }))
